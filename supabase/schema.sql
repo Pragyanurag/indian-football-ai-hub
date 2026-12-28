@@ -78,6 +78,28 @@ create table if not exists public.match_votes (
 
 create index if not exists idx_match_votes_fixture on public.match_votes (fixture_id);
 
+create table if not exists public.club_squads (
+  id bigint generated always as identity primary key,
+  league_id text not null default 'isl',
+  season text not null default '2026-27',
+  club_id text not null,
+  player_id text not null,
+  name text not null,
+  position text not null default 'MF',
+  jersey_number text not null default 'TBC',
+  role text,
+  updated_at timestamptz not null default now(),
+  unique (league_id, season, club_id, player_id)
+);
+
+create index if not exists idx_club_squads_lookup on public.club_squads (league_id, season, club_id);
+
+create table if not exists public.sync_metadata (
+  key text primary key,
+  last_synced_at timestamptz not null default now(),
+  summary jsonb not null default '{}'::jsonb
+);
+
 create or replace view public.match_vote_totals
 with (security_invoker = true)
 as
@@ -94,14 +116,18 @@ alter table public.standings enable row level security;
 alter table public.fixtures enable row level security;
 alter table public.player_stats enable row level security;
 alter table public.match_votes enable row level security;
+alter table public.club_squads enable row level security;
+alter table public.sync_metadata enable row level security;
 
 create policy "Public read standings" on public.standings for select to anon, authenticated using (true);
 create policy "Public read fixtures" on public.fixtures for select to anon, authenticated using (true);
 create policy "Public read player_stats" on public.player_stats for select to anon, authenticated using (true);
 create policy "Public read match_votes" on public.match_votes for select to anon, authenticated using (true);
+create policy "Public read club_squads" on public.club_squads for select to anon, authenticated using (true);
+create policy "Public read sync_metadata" on public.sync_metadata for select to anon, authenticated using (true);
 create policy "Public insert match_votes" on public.match_votes for insert to anon, authenticated
   with check (char_length(device_id) between 8 and 128 and choice in ('home', 'draw', 'away'));
 
 grant usage on schema public to anon, authenticated;
-grant select on public.standings, public.fixtures, public.player_stats, public.match_votes, public.match_vote_totals to anon, authenticated;
+grant select on public.standings, public.fixtures, public.player_stats, public.match_votes, public.match_vote_totals, public.club_squads, public.sync_metadata to anon, authenticated;
 grant insert on public.match_votes to anon, authenticated;

@@ -31,6 +31,7 @@ export default function App() {
   const [rawStandings, setRawStandings] = useState(SEED_STANDINGS);
   const [fixtures, setFixtures] = useState(SEED_FIXTURES);
   const [players, setPlayers] = useState(SEED_PLAYERS);
+  const [cloudSquads, setCloudSquads] = useState({});
   const [updatedAt, setUpdatedAt] = useState(null);
 
   const selectedLeague = LEAGUES.find((l) => l.id === leagueId) || LEAGUES[0];
@@ -41,7 +42,7 @@ export default function App() {
     async function loadCloudData() {
       if (!supabase || !selectedLeague.active) return;
 
-      const [stRes, fxRes, plRes] = await Promise.all([
+      const [stRes, fxRes, plRes, sqRes, syncRes] = await Promise.all([
         supabase
           .from('standings')
           .select('*')
@@ -58,18 +59,40 @@ export default function App() {
           .select('*')
           .eq('league_id', selectedLeague.id)
           .eq('season', selectedLeague.season),
+        supabase
+          .from('club_squads')
+          .select('*')
+          .eq('league_id', selectedLeague.id)
+          .eq('season', selectedLeague.season),
+        supabase
+          .from('sync_metadata')
+          .select('last_synced_at')
+          .eq('key', `${selectedLeague.id}-${selectedLeague.season}`)
+          .maybeSingle(),
       ]);
 
       if (!active) return;
       if (!stRes.error && stRes.data?.length) {
         setRawStandings(stRes.data);
-        setUpdatedAt(stRes.data[0].updated_at || new Date().toISOString());
+      }
+      if (!syncRes.error && syncRes.data?.last_synced_at) {
+        setUpdatedAt(syncRes.data.last_synced_at);
+      } else if (!stRes.error && stRes.data?.length) {
+        setUpdatedAt(stRes.data[0].updated_at || null);
       }
       if (!fxRes.error && fxRes.data?.length) {
         setFixtures(fxRes.data);
       }
       if (!plRes.error && plRes.data?.length) {
         setPlayers(plRes.data);
+      }
+      if (!sqRes.error && sqRes.data?.length) {
+        const grouped = {};
+        for (const row of sqRes.data) {
+          if (!grouped[row.club_id]) grouped[row.club_id] = [];
+          grouped[row.club_id].push(row);
+        }
+        setCloudSquads(grouped);
       }
     }
     loadCloudData();
@@ -154,13 +177,18 @@ export default function App() {
               <PointsTable standings={standings} updatedAt={updatedAt} />
             )}
             {activeTab === 'fixtures' && (
-              <Fixtures fixtures={fixtures} clubMap={clubMap} />
+              <Fixtures
+                fixtures={fixtures}
+                clubMap={clubMap}
+                updatedAt={updatedAt}
+              />
             )}
             {activeTab === 'lineups' && (
               <LineupsStats
                 players={players}
                 standings={standings}
                 clubMap={clubMap}
+                cloudSquads={cloudSquads}
               />
             )}
             {activeTab === 'predictions' && (

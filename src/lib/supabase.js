@@ -50,3 +50,22 @@ export function formatKickoffIST(isoString) {
     return { date: 'TBC', time: 'TBC IST' };
   }
 }
+
+export function formatSyncTimestampIST(isoString) {
+  if (!isoString) return null;
+  try {
+    const dt = new Date(isoString);
+    if (Number.isNaN(dt.getTime())) return null;
+    const formatted = dt.toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return `${formatted.toUpperCase()} IST`;
+  } catch {
+    return null;
+  }
+}

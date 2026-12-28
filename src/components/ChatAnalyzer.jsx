@@ -215,7 +215,9 @@ export default function ChatAnalyzer({ standings, players }) {
         ) : (
           messages.map((m) => (
             <div key={m.id} className={`chat-bubble ${m.role}`}>
-              <div className="bubble-body">{m.text}</div>
+              <div className="bubble-body">
+                {m.role === 'assistant' ? formatChatText(m.text) : m.text}
+              </div>
               {m.meta && (
                 <div className="bubble-meta">
                   <span className="meta-tag">
@@ -278,28 +280,62 @@ export default function ChatAnalyzer({ standings, players }) {
   );
 }
 
+function formatChatText(raw = '') {
+  return String(raw)
+    .split('\n')
+    .filter((line) => !/^\s*\|?[\s:-]+\|[\s|:-]*$/.test(line))
+    .map((line) => {
+      let cleaned = line
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/\*\*(.*?)\*\*/g, '$1')
+        .replace(/__(.*?)__/g, '$1')
+        .replace(/`([^`]*)`/g, '$1');
+      if (cleaned.trim().startsWith('|') && cleaned.trim().endsWith('|')) {
+        cleaned = cleaned
+          .trim()
+          .slice(1, -1)
+          .split('|')
+          .map((cell) => cell.trim())
+          .filter(Boolean)
+          .join(' • ');
+      }
+      return cleaned.replace(/<br\s*\/?>/gi, '; ');
+    })
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function buildOfflineMathReply(standings, question) {
   const q = question.toLowerCase();
-  const matched = standings.filter(
-    (s) =>
-      q.includes(s.short_code.toLowerCase()) ||
-      q.includes(s.club_name.toLowerCase()) ||
-      q.includes(s.club_name.split(' ')[0].toLowerCase())
-  );
+  const genericTokens = new Set(['fc', 'sc', 'club', 'sporting', 'united', 'super', 'inter']);
+  const matched = standings.filter((s) => {
+    if (new RegExp(`\\b${s.short_code.toLowerCase()}\\b`).test(q)) return true;
+    if (q.includes(s.club_name.toLowerCase())) return true;
+    const first = s.club_name.split(' ')[0].toLowerCase();
+    return !genericTokens.has(first) && first.length >= 3 && new RegExp(`\\b${first}\\b`).test(q);
+  });
   const targets = matched.length > 0 ? matched : standings.slice(0, 4);
 
-  const lines = ['Exact ISL 2026–27 Math Breakdown (local deterministic engine):', ''];
+  const lines = ['1) Exact Numbers & Math Breakdown'];
   for (const c of targets) {
     lines.push(
-      `• #${c.pos} ${c.club_name} (${c.short_code}) — ${c.pts} pts (${c.won}W ${c.drawn}D ${c.lost}L, GD ${formatSigned(c.gd)})`
+      `• #${c.pos} ${c.club_name} (${c.short_code}): ${c.pts} pts (${c.won}W ${c.drawn}D ${c.lost}L, GD ${formatSigned(c.gd)}), GR ${c.gr}/24, Max ${c.maxPts} pts`
     );
     lines.push(
-      `  GR: ${c.gr}/24 | Max Possible: ${c.maxPts} pts | Gap T2: ${formatSigned(c.gapTop2)} | Gap T4: ${formatSigned(c.gapTop4)} | Gap T6: ${formatSigned(c.gapTop6)}`
+      `  Current gaps — Top 2: ${formatSigned(c.gapTop2)} pts, Top 4: ${formatSigned(c.gapTop4)} pts, Top 6: ${formatSigned(c.gapTop6)} pts`
+    );
+    lines.push(
+      `  Clinched? Top 2: ${c.isTop2Clinched ? 'YES' : `NO (needs ${c.ptsNeededToClinchTop2} more pts)`} | Top 4: ${c.isTop4Clinched ? 'YES' : `NO (needs ${c.ptsNeededToClinchTop4} more pts)`}`
     );
   }
   lines.push(
     '',
-    'Deploy on Vercel/Netlify with ROUTER_API_URL & ROUTER_SECRET_KEY to enable full AI tactical answers.'
+    '2) Tactical Explanation',
+    'Current Top-2 and Top-4 points cutoffs are temporary snapshots. With 14–15 games remaining for rival clubs, no team has mathematically secured qualification yet.',
+    '',
+    '3) Clear Conclusion',
+    'Connect ROUTER_API_URL & ROUTER_SECRET_KEY in Vercel/Netlify env vars to enable full live AI tactical analysis alongside these exact calculations.'
   );
   return lines.join('\n');
 }

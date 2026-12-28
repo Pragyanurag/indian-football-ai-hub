@@ -11,17 +11,29 @@ const STAT_TABS = [
   { id: 'clean_sheets', label: 'Clean Sheets' },
 ];
 
-export default function LineupsStats({ players, standings, clubMap }) {
+export default function LineupsStats({ players, standings, clubMap, cloudSquads = {} }) {
   const [subMode, setSubMode] = useState('builder'); // 'stats' | 'builder'
   const [statTab, setStatTab] = useState('goals');
 
   // Single-club XI Builder state
   const [selectedClubId, setSelectedClubId] = useState('neufc');
   const selectedClub = clubMap[selectedClubId] || standings[0];
-  const squadData = useMemo(
-    () => getClubSquad(selectedClubId, selectedClub?.club_name || selectedClubId.toUpperCase()),
-    [selectedClubId, selectedClub]
-  );
+  const squadData = useMemo(() => {
+    const syncedPlayers = cloudSquads[selectedClubId];
+    if (Array.isArray(syncedPlayers) && syncedPlayers.length >= 11) {
+      return {
+        defaultFormation: '4-2-3-1',
+        players: syncedPlayers.map((p) => ({
+          id: p.player_id,
+          name: p.name,
+          pos: p.position || 'MF',
+          number: p.jersey_number || 'TBC',
+          role: p.role || null,
+        })),
+      };
+    }
+    return getClubSquad(selectedClubId, selectedClub?.club_name || selectedClubId.toUpperCase());
+  }, [selectedClubId, selectedClub, cloudSquads]);
 
   const [formation, setFormation] = useState(squadData.defaultFormation || '4-2-3-1');
   const [pitchSlots, setPitchSlots] = useState(() =>

@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Calendar, Clock, MapPin, Filter } from 'lucide-react';
 import ClubLogo from './ClubLogo';
-import { formatKickoffIST } from '../lib/supabase';
+import { formatKickoffIST, formatSyncTimestampIST } from '../lib/supabase';
 
-export default function Fixtures({ fixtures, clubMap }) {
+export default function Fixtures({ fixtures, clubMap, updatedAt }) {
   const [clubFilter, setClubFilter] = useState('all');
+  const syncedLabel = formatSyncTimestampIST(updatedAt);
 
   const clubs = useMemo(
     () => Object.values(clubMap).sort((a, b) => a.club_name.localeCompare(b.club_name)),
@@ -35,6 +36,11 @@ export default function Fixtures({ fixtures, clubMap }) {
         <div>
           <h2>Fixtures &amp; Results</h2>
           <p className="subtext">All kickoff times in IST • Filter by club</p>
+          {syncedLabel && (
+            <span className="sync-chip" style={{ display: 'inline-block', marginTop: 6 }}>
+              Last synced: {syncedLabel}
+            </span>
+          )}
         </div>
 
         <label className="select-wrap">

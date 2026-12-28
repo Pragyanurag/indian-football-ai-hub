@@ -1,20 +1,21 @@
 import ClubLogo from './ClubLogo';
 import { formatSigned } from '../lib/mathEngine';
+import { formatSyncTimestampIST } from '../lib/supabase';
 
 export default function PointsTable({ standings, updatedAt }) {
+  const syncedLabel = formatSyncTimestampIST(updatedAt);
+
   return (
     <div className="tab-section">
       <div className="section-header">
         <div>
           <h2>ISL 2026–27 Broadcast Table</h2>
           <p className="subtext">
-            13 clubs • 24 matches each • Exact JS-computed Pts, GD, GR &amp; Max
+            13 clubs • 24 matches each • Exact JS-computed Pts, GD (GF−GA), GR &amp; Max
           </p>
         </div>
-        {updatedAt && (
-          <span className="sync-chip">
-            Cloud Synced
-          </span>
+        {syncedLabel && (
+          <span className="sync-chip">Last synced: {syncedLabel}</span>
         )}
       </div>
 
