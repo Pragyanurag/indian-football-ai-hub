@@ -1,16 +1,17 @@
 /**
  * /api/sync-football.js (Vercel Serverless Function)
- * Lightweight nightly sync that ONLY updates the 2026-27 ISL Points Table
- * (`standings`) via universal-ai-search-router (`needSearch: true`), keeping
- * execution fast and safely below Groq 8k TPM rate limits.
+ * Direct REST JSON sync for 2026-27 ISL Points Table via GOAL API (goal-api.com).
+ * Zero LLM calls — never hits AI rate limits, 503s, or truncated JSON.
  *
  * Auth: Authorization: Bearer <SYNC_SECRET_KEY>
  * Server env vars required:
  *   - SUPABASE_URL
  *   - SUPABASE_SERVICE_ROLE_KEY
  *   - SYNC_SECRET_KEY
- *   - ROUTER_API_URL
- *   - ROUTER_SECRET_KEY
+ *   - GOAL_API_KEY
+ * Optional:
+ *   - GOAL_API_BASE_URL      (default: https://api.goal-api.com/v1)
+ *   - GOAL_API_ISL_LEAGUE_ID (auto-discovered via /leagues?search=Indian Super League if unset)
  */
 
 import { createClient } from '@supabase/supabase-js';
@@ -18,6 +19,7 @@ import { createClient } from '@supabase/supabase-js';
 const LEAGUE_ID = 'isl';
 const SEASON = '2026-27';
 const SYNC_KEY = 'isl-2026-27';
+const DEFAULT_GOAL_BASE = 'https://api.goal-api.com/v1';
 
 const CLUB_META = {
   bfc:   { name: 'Bengaluru FC',            short_code: 'BFC',   primary_color: '#1d4ed8', secondary_color: '#ef4444', aliases: ['bengaluru', 'bfc'] },
@@ -35,84 +37,18 @@ const CLUB_META = {
   scd:   { name: 'Sporting Club Delhi',     short_code: 'SCD',   primary_color: '#16a34a', secondary_color: '#0f172a', aliases: ['sporting club delhi', 'sc delhi', 'delhi', 'scd'] },
 };
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function resolveClubId(raw = '') {
-  const s = String(raw).toLowerCase().trim();
-  if (!s) return null;
-  if (CLUB_META[s]) return s;
-  for (const [id, meta] of Object.entries(CLUB_META)) {
-    if (meta.aliases.some((a) => s === a || s.includes(a))) {
-      return id;
-    }
-  }
-  return null;
-}
-
-/**
- * Strips markdown code fences and extracts only the substring from the first
- * `{` or `[` to its matching closing `}` or `]` (respecting JSON strings/escapes).
- */
-export function extractJson(rawText = '') {
-  const text = String(rawText || '')
-    .replace(/```(?:json)?\s*/gi, '')
-    .replace(/```/g, '')
-    .trim();
-
-  const objStart = text.indexOf('{');
-  const arrStart = text.indexOf('[');
-  let start = -1;
-  if (objStart !== -1 && arrStart !== -1) {
-    start = Math.min(objStart, arrStart);
-  } else {
-    start = objStart !== -1 ? objStart : arrStart;
-  }
-
-  if (start === -1) {
-    const snippet = text.slice(0, 240);
-    console.error('[sync-football] extractJson: no JSON start token. Snippet:', snippet);
-    throw new Error(`No JSON object/array found in router response. Snippet: ${snippet}`);
-  }
-
-  const openChar = text[start];
-  const closeChar = openChar === '{' ? '}' : ']';
-
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  let end = -1;
-
-  for (let i = start; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch === '"') inString = true;
-    else if (ch === openChar) depth += 1;
-    else if (ch === closeChar) {
-      depth -= 1;
-      if (depth === 0) {
-        end = i;
-        break;
+function resolveClubId(...candidates) {
+  for (const raw of candidates) {
+    const s = String(raw || '').toLowerCase().trim();
+    if (!s) continue;
+    if (CLUB_META[s]) return s;
+    for (const [id, meta] of Object.entries(CLUB_META)) {
+      if (meta.aliases.some((a) => s === a || s.includes(a))) {
+        return id;
       }
     }
   }
-
-  const candidate =
-    end !== -1
-      ? text.slice(start, end + 1)
-      : text.slice(start, Math.max(text.lastIndexOf('}'), text.lastIndexOf(']')) + 1);
-
-  try {
-    return JSON.parse(candidate);
-  } catch (err) {
-    const snippet = candidate.slice(0, 280);
-    console.error('[sync-football] extractJson parse failed:', err.message, '| Snippet:', snippet);
-    throw new Error(`JSON parse failed: ${err.message}. Snippet: ${snippet}`);
-  }
+  return null;
 }
 
 function normalizeForm(form) {
@@ -129,81 +65,60 @@ function normalizeForm(form) {
     .slice(-5);
 }
 
-async function fetchStandingsFromRouter({ routerUrl, routerSecret }) {
-  const headers = { 'Content-Type': 'application/json' };
-  if (routerSecret) headers.Authorization = `Bearer ${routerSecret}`;
-
-  const monthYear = new Date().toLocaleString('en-US', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'Asia/Kolkata',
-  });
-  const searchQuery = `Indian Super League 2026-27 points table standings ${monthYear}`;
-
-  const systemPrompt =
-    'Strict JSON extractor for Indian Super League (ISL) 2026-27. ' +
-    'Output ONLY compact single-line minified valid JSON with no pretty printing, no markdown, no code fences, and no prose.';
-
-  const prompt =
-    `Using the latest ${monthYear} search results, return the 2026-27 ISL standings for ALL 13 clubs ` +
-    '(Bengaluru FC, Chennaiyin FC, Churchill Brothers SC, East Bengal FC, FC Goa, Inter Kashi, Kerala Blasters FC, Mohun Bagan Super Giant, Mumbai City FC, NorthEast United FC, Odisha FC, Punjab FC, Sporting Club Delhi). ' +
-    'Compact single-line JSON ONLY (exact keys: club,gp,w,d,l,gf,ga,gd,pts,form): ' +
-    '{"standings":[{"club":"BFC","gp":0,"w":0,"d":0,"l":0,"gf":0,"ga":0,"gd":0,"pts":0,"form":"WWDLW"}]}';
-
-  let lastErr = null;
-  for (let attempt = 0; attempt <= 1; attempt += 1) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
-    try {
-      const res = await fetch(routerUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          task: 'indian-football-sync-standings',
-          prompt,
-          searchQuery,
-          systemPrompt,
-          needSearch: true,
-          forceRefresh: attempt === 0,
-          maxResults: 6,
-          maxTokens: 2500,
-          temperature: 0.1,
-        }),
-        signal: controller.signal,
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 429 || res.status >= 500) {
-        lastErr = new Error(data?.error || `Router HTTP ${res.status}`);
-        if (attempt < 1) {
-          await sleep(1800);
-          continue;
-        }
-        throw lastErr;
-      }
-
-      if (!res.ok || !data?.content) {
-        throw new Error(data?.error || `Router HTTP ${res.status}`);
-      }
-
-      const parsed = extractJson(data.content);
-      return Array.isArray(parsed?.standings)
-        ? parsed.standings
-        : Array.isArray(parsed)
-        ? parsed
-        : [];
-    } catch (err) {
-      lastErr = err?.name === 'AbortError' ? new Error('Router timed out after 22000ms') : err;
-      if (attempt < 1 && /429|rate limit|timed out/i.test(lastErr.message)) {
-        await sleep(1800);
-        continue;
-      }
-      throw lastErr;
-    } finally {
-      clearTimeout(timer);
+async function goalApiFetch(url, apiKey, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.message || data?.error || `GOAL API HTTP ${res.status}`);
     }
+    return data;
+  } finally {
+    clearTimeout(timer);
   }
-  throw lastErr || new Error('Failed to fetch standings.');
+}
+
+async function resolveGoalIslLeagueId(baseUrl, apiKey) {
+  const explicit = process.env.GOAL_API_ISL_LEAGUE_ID?.trim();
+  if (explicit) return explicit;
+
+  const res = await goalApiFetch(
+    `${baseUrl}/leagues?search=${encodeURIComponent('Indian Super League')}`,
+    apiKey
+  );
+  const list = Array.isArray(res?.data)
+    ? res.data
+    : Array.isArray(res?.data?.leagues)
+    ? res.data.leagues
+    : [];
+
+  const match =
+    list.find((l) => /indian super league/i.test(String(l?.name || ''))) ||
+    list.find((l) => /india/i.test(String(l?.country || l?.countryName || ''))) ||
+    list[0];
+
+  if (!match?.id && !match?.slug) {
+    throw new Error('Could not resolve Indian Super League ID from GOAL API. Set GOAL_API_ISL_LEAGUE_ID.');
+  }
+  return String(match.id || match.slug);
+}
+
+function extractGoalStandingsArray(payload) {
+  if (Array.isArray(payload?.data?.standings)) return payload.data.standings;
+  if (Array.isArray(payload?.data?.table)) return payload.data.table;
+  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.standings)) return payload.standings;
+  return [];
 }
 
 export default async function handler(req, res) {
@@ -221,8 +136,8 @@ export default async function handler(req, res) {
 
   const supabaseUrl = process.env.SUPABASE_URL?.trim();
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  const routerUrl = process.env.ROUTER_API_URL?.trim();
-  const routerSecret = process.env.ROUTER_SECRET_KEY?.trim();
+  const goalApiKey = process.env.GOAL_API_KEY?.trim();
+  const goalBaseUrl = (process.env.GOAL_API_BASE_URL?.trim() || DEFAULT_GOAL_BASE).replace(/\/+$/, '');
 
   if (!supabaseUrl || !serviceKey) {
     return res.status(503).json({
@@ -237,48 +152,69 @@ export default async function handler(req, res) {
 
   const nowIso = new Date().toISOString();
   const summary = {
+    source: 'goal-api',
     standingsUpdated: 0,
     gdCorrections: 0,
+    goalLeagueId: null,
   };
 
   try {
     let rawStandings = null;
+
+    // Optional manual POST override for backfills/testing
     if (req.method === 'POST' && req.body) {
       const parsed = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body;
       if (Array.isArray(parsed?.standings) && parsed.standings.length > 0) {
         rawStandings = parsed.standings;
+        summary.source = 'manual-override';
       }
     }
 
     if (!rawStandings) {
-      if (!routerUrl) {
+      if (!goalApiKey) {
         return res.status(503).json({
           ok: false,
-          error: 'ROUTER_API_URL is not configured for live standings sync.',
+          error: 'GOAL_API_KEY is not configured in server environment variables.',
         });
       }
-      rawStandings = await fetchStandingsFromRouter({ routerUrl, routerSecret });
+
+      const goalLeagueId = await resolveGoalIslLeagueId(goalBaseUrl, goalApiKey);
+      summary.goalLeagueId = goalLeagueId;
+
+      const standingsPayload = await goalApiFetch(
+        `${goalBaseUrl}/leagues/${encodeURIComponent(goalLeagueId)}/standings`,
+        goalApiKey
+      );
+      rawStandings = extractGoalStandingsArray(standingsPayload);
     }
 
     const byClubId = new Map();
     for (const item of rawStandings) {
-      const clubId = resolveClubId(item.club || item.club_id || item.club_name);
+      const clubId = resolveClubId(
+        item?.team?.name,
+        item?.team?.shortName,
+        item?.club,
+        item?.club_id,
+        item?.club_name,
+        item?.name
+      );
       if (!clubId) continue;
+
       const meta = CLUB_META[clubId];
-      const w = Math.max(0, Number(item.w ?? item.won) || 0);
-      const d = Math.max(0, Number(item.d ?? item.drawn) || 0);
-      const l = Math.max(0, Number(item.l ?? item.lost) || 0);
-      const gf = Math.max(0, Number(item.gf) || 0);
-      const ga = Math.max(0, Number(item.ga) || 0);
+      const w = Math.max(0, Number(item.won ?? item.w ?? item.wins) || 0);
+      const d = Math.max(0, Number(item.drawn ?? item.d ?? item.draws) || 0);
+      const l = Math.max(0, Number(item.lost ?? item.l ?? item.losses) || 0);
+      const gf = Math.max(0, Number(item.goalsFor ?? item.gf ?? item.goals_for) || 0);
+      const ga = Math.max(0, Number(item.goalsAgainst ?? item.ga ?? item.goals_against) || 0);
 
       // Always compute gd = gf - ga deterministically in code
       const computedGd = gf - ga;
-      if (item.gd !== undefined && Number(item.gd) !== computedGd) {
+      const reportedGd = item.goalDifference ?? item.gd;
+      if (reportedGd !== undefined && Number(reportedGd) !== computedGd) {
         summary.gdCorrections += 1;
       }
-      item.gd = computedGd;
 
-      const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(item.gp ?? item.played) || 0);
+      const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(item.played ?? item.gp ?? item.gamesPlayed) || 0);
       byClubId.set(clubId, {
         league_id: LEAGUE_ID,
         season: SEASON,
@@ -301,11 +237,11 @@ export default async function handler(req, res) {
 
     const rows = Array.from(byClubId.values());
 
-    // Sanity check: never overwrite good Supabase data with incomplete/zeroed parses
+    // Sanity check: never overwrite good Supabase data with incomplete/zeroed responses
     const allZeroGoals = rows.every((r) => r.gf === 0 && r.ga === 0);
     if (rows.length < 13 || allZeroGoals) {
       console.warn(
-        `[api/sync-football] rejected update: clubs=${rows.length}/13, allZeroGoals=${allZeroGoals}`
+        `[api/sync-football] rejected update: clubs=${rows.length}/13, allZeroGoals=${allZeroGoals}, rawCount=${rawStandings.length}`
       );
       return res.status(422).json({
         ok: false,
@@ -314,8 +250,9 @@ export default async function handler(req, res) {
             ? `Rejected incomplete standings update: expected 13 clubs, got ${rows.length}. Existing data preserved.`
             : 'Rejected invalid standings update: all gf/ga values were 0. Existing data preserved.',
         clubsReceived: rows.length,
+        rawCount: rawStandings.length,
         allZeroGoals,
-        gdCorrections: summary.gdCorrections,
+        goalLeagueId: summary.goalLeagueId,
       });
     }
 
@@ -336,7 +273,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       ok: true,
-      mode: 'standings-only-sync',
+      mode: 'goal-api-standings-sync',
       last_synced_at: nowIso,
       ...summary,
     });
@@ -344,7 +281,7 @@ export default async function handler(req, res) {
     console.error('[api/sync-football] error:', err?.message || err);
     return res.status(500).json({
       ok: false,
-      error: err?.message || 'Standings sync failed.',
+      error: err?.message || 'GOAL API standings sync failed.',
     });
   }
 }
