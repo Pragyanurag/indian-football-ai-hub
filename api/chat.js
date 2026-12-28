@@ -5,9 +5,48 @@
  * Security:
  * - Reads ROUTER_API_URL and ROUTER_SECRET_KEY strictly from server env.
  * - Zero AI API keys, search keys, or router secrets in frontend code.
- * - Keeps universal-ai-search-router completely domain-agnostic by passing
- *   { task: "indian-football-chat", prompt, systemPrompt, needSearch } per request.
+ * - Enables `needSearch: true` automatically for live scores, player news,
+ *   injuries, transfers, or recent form queries.
  */
+
+const LIVE_SEARCH_KEYWORDS = [
+  'latest',
+  'score',
+  'scores',
+  'result',
+  'results',
+  'news',
+  'injury',
+  'injuries',
+  'injured',
+  'transfer',
+  'transfers',
+  'signing',
+  'signings',
+  'form',
+  'recent',
+  'today',
+  'yesterday',
+  'last match',
+  'lineup',
+  'predicted xi',
+  'fixture',
+  'fixtures',
+  'who won',
+];
+
+const GUARDRAIL_RULES = [
+  'SERVER GUARDRAILS (ALWAYS FOLLOW):',
+  '- Respond in clean plain text only: NO ** bold asterisks, NO ### headings, NO |---| markdown tables.',
+  '- Structure replies clearly: (1) Exact Numbers & Math Breakdown, (2) Tactical Explanation, (3) Clear Conclusion.',
+  '- Never invent or recalculate GD (always use the exact GD provided in context).',
+  '- Never claim a team has secured, clinched, or locked Top-2 or Top-4 while rival clubs still have games remaining and max possible points above them (unless CLINCHED: YES is explicitly provided).',
+].join('\n');
+
+function requiresLiveSearch(prompt = '') {
+  const q = String(prompt).toLowerCase();
+  return LIVE_SEARCH_KEYWORDS.some((kw) => q.includes(kw));
+}
 
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -41,13 +80,17 @@ export default async function handler(req, res) {
   }
 
   const prompt = String(body.prompt || '').trim();
-  const systemPrompt = String(body.systemPrompt || '').trim();
-  const needSearch = Boolean(body.needSearch);
+  const incomingSystem = String(body.systemPrompt || '').trim();
+  const needSearch = Boolean(body.needSearch) || requiresLiveSearch(prompt);
   const searchQuery = body.searchQuery ? String(body.searchQuery).trim() : undefined;
 
   if (!prompt) {
     return res.status(400).json({ error: 'A non-empty `prompt` is required.' });
   }
+
+  const systemPrompt = incomingSystem
+    ? `${incomingSystem}\n\n${GUARDRAIL_RULES}`
+    : GUARDRAIL_RULES;
 
   const headers = { 'Content-Type': 'application/json' };
   if (routerSecret) {
