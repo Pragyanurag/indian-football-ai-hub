@@ -133,18 +133,27 @@ async function fetchStandingsFromRouter({ routerUrl, routerSecret }) {
   const headers = { 'Content-Type': 'application/json' };
   if (routerSecret) headers.Authorization = `Bearer ${routerSecret}`;
 
+  const monthYear = new Date().toLocaleString('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  });
+  const searchQuery = `Indian Super League 2026-27 points table standings ${monthYear}`;
+
   const systemPrompt =
     'Strict JSON extractor for Indian Super League (ISL) 2026-27. ' +
-    'Output ONLY minified valid JSON with no markdown, no code fences, no prose.';
+    'Output ONLY compact single-line minified valid JSON with no pretty printing, no markdown, no code fences, and no prose.';
 
   const prompt =
-    'Latest 2026-27 ISL standings for all 13 clubs (Bengaluru FC, Chennaiyin FC, Churchill Brothers SC, East Bengal FC, FC Goa, Inter Kashi, Kerala Blasters FC, Mohun Bagan Super Giant, Mumbai City FC, NorthEast United FC, Odisha FC, Punjab FC, Sporting Club Delhi). ' +
-    'Return compact JSON only: {"standings":[{"club":"BFC","gp":0,"w":0,"d":0,"l":0,"gf":0,"ga":0,"gd":0,"pts":0,"form":"WWDLW"}]}';
+    `Using the latest ${monthYear} search results, return the 2026-27 ISL standings for ALL 13 clubs ` +
+    '(Bengaluru FC, Chennaiyin FC, Churchill Brothers SC, East Bengal FC, FC Goa, Inter Kashi, Kerala Blasters FC, Mohun Bagan Super Giant, Mumbai City FC, NorthEast United FC, Odisha FC, Punjab FC, Sporting Club Delhi). ' +
+    'Compact single-line JSON ONLY (exact keys: club,gp,w,d,l,gf,ga,gd,pts,form): ' +
+    '{"standings":[{"club":"BFC","gp":0,"w":0,"d":0,"l":0,"gf":0,"ga":0,"gd":0,"pts":0,"form":"WWDLW"}]}';
 
   let lastErr = null;
   for (let attempt = 0; attempt <= 1; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 22000);
+    const timer = setTimeout(() => controller.abort(), 25000);
     try {
       const res = await fetch(routerUrl, {
         method: 'POST',
@@ -152,12 +161,12 @@ async function fetchStandingsFromRouter({ routerUrl, routerSecret }) {
         body: JSON.stringify({
           task: 'indian-football-sync-standings',
           prompt,
-          searchQuery: 'ISL 2026-27 points table standings 13 clubs',
+          searchQuery,
           systemPrompt,
           needSearch: true,
           forceRefresh: attempt === 0,
-          maxResults: 5,
-          maxTokens: 1100,
+          maxResults: 6,
+          maxTokens: 2500,
           temperature: 0.1,
         }),
         signal: controller.signal,
@@ -251,7 +260,7 @@ export default async function handler(req, res) {
       rawStandings = await fetchStandingsFromRouter({ routerUrl, routerSecret });
     }
 
-    const rows = [];
+    const byClubId = new Map();
     for (const item of rawStandings) {
       const clubId = resolveClubId(item.club || item.club_id || item.club_name);
       if (!clubId) continue;
@@ -270,7 +279,7 @@ export default async function handler(req, res) {
       item.gd = computedGd;
 
       const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(item.gp ?? item.played) || 0);
-      rows.push({
+      byClubId.set(clubId, {
         league_id: LEAGUE_ID,
         season: SEASON,
         club_id: clubId,
@@ -290,13 +299,31 @@ export default async function handler(req, res) {
       });
     }
 
-    if (rows.length > 0) {
-      const { error } = await supabase
-        .from('standings')
-        .upsert(rows, { onConflict: 'league_id,season,club_id' });
-      if (error) throw error;
-      summary.standingsUpdated = rows.length;
+    const rows = Array.from(byClubId.values());
+
+    // Sanity check: never overwrite good Supabase data with incomplete/zeroed parses
+    const allZeroGoals = rows.every((r) => r.gf === 0 && r.ga === 0);
+    if (rows.length < 13 || allZeroGoals) {
+      console.warn(
+        `[api/sync-football] rejected update: clubs=${rows.length}/13, allZeroGoals=${allZeroGoals}`
+      );
+      return res.status(422).json({
+        ok: false,
+        error:
+          rows.length < 13
+            ? `Rejected incomplete standings update: expected 13 clubs, got ${rows.length}. Existing data preserved.`
+            : 'Rejected invalid standings update: all gf/ga values were 0. Existing data preserved.',
+        clubsReceived: rows.length,
+        allZeroGoals,
+        gdCorrections: summary.gdCorrections,
+      });
     }
+
+    const { error } = await supabase
+      .from('standings')
+      .upsert(rows, { onConflict: 'league_id,season,club_id' });
+    if (error) throw error;
+    summary.standingsUpdated = rows.length;
 
     await supabase.from('sync_metadata').upsert(
       {
