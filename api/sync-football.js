@@ -191,8 +191,8 @@ export default async function handler(req, res) {
     const byClubId = new Map();
     for (const row of rawStandings) {
       const clubId = resolveClubId(
-        row?.team?.name,
         row?.teamName,
+        row?.team?.name,
         row?.team?.shortName,
         row?.club,
         row?.club_id,
@@ -202,28 +202,21 @@ export default async function handler(req, res) {
       if (!clubId) continue;
 
       const meta = CLUB_META[clubId];
-      const w = Math.max(0, Number(row.won ?? row.wins ?? row.all?.win ?? row.w) || 0);
-      const d = Math.max(0, Number(row.drawn ?? row.draws ?? row.all?.draw ?? row.d) || 0);
-      const l = Math.max(0, Number(row.lost ?? row.losses ?? row.all?.lose ?? row.l) || 0);
-      const gf = Math.max(
-        0,
-        Number(row.goalsFor ?? row.goals_for ?? row.scored ?? row.all?.goals?.for ?? row.gf) || 0
-      );
-      const ga = Math.max(
-        0,
-        Number(row.goalsAgainst ?? row.goals_against ?? row.conceded ?? row.all?.goals?.against ?? row.ga) || 0
-      );
+      const w = Math.max(0, Number(row.overallLeagueW ?? row.won ?? row.wins ?? row.w ?? 0) || 0);
+      const d = Math.max(0, Number(row.overallLeagueD ?? row.drawn ?? row.draws ?? row.d ?? 0) || 0);
+      const l = Math.max(0, Number(row.overallLeagueL ?? row.lost ?? row.losses ?? row.l ?? 0) || 0);
+      const gf = Math.max(0, Number(row.overallLeagueGF ?? row.goalsFor ?? row.goals_for ?? row.gf ?? 0) || 0);
+      const ga = Math.max(0, Number(row.overallLeagueGA ?? row.goalsAgainst ?? row.goals_against ?? row.ga ?? 0) || 0);
 
       // Always compute gd = gf - ga deterministically in code
-      const computedGd = Number(gf) - Number(ga);
+      const computedGd = gf - ga;
       const reportedGd = row.goalDifference ?? row.gd;
       if (reportedGd !== undefined && Number(reportedGd) !== computedGd) {
         summary.gdCorrections += 1;
       }
 
-      const gpRaw =
-        row.played ?? row.matchesPlayed ?? row.gamesPlayed ?? row.all?.played ?? row.gp;
-      const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(gpRaw) || 0);
+      const gpVal = Number(row.overallLeaguePlayed ?? row.played ?? row.gp ?? 0) || 0;
+      const gp = gpVal > 0 ? gpVal : w + d + l;
 
       byClubId.set(clubId, {
         league_id: LEAGUE_ID,
@@ -263,7 +256,6 @@ export default async function handler(req, res) {
         rawCount: rawStandings.length,
         allZeroGoals,
         goalLeagueId: summary.goalLeagueId,
-        ...(allZeroGoals ? { sampleRow: rawStandings[0] || null } : {}),
       });
     }
 
