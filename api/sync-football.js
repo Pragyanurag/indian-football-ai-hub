@@ -374,6 +374,39 @@ async function syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, n
   };
 }
 
+function isActive2026Player(p) {
+  if (!p || typeof p !== 'object') return false;
+  if (p.active === false || p.isActive === false || p.inSquad === false) return false;
+
+  const statusText = String(p.status ?? p.playerStatus ?? p.squadStatus ?? '').toLowerCase();
+  if (/(inactive|departed|released|retired|loan(ed)?\s*out|transferred|\bleft\b)/.test(statusText)) {
+    return false;
+  }
+
+  const seasonLabel = String(p.season ?? p.seasonName ?? '').trim();
+  if (seasonLabel && !/(2026|26[-/]27)/.test(seasonLabel)) {
+    return false;
+  }
+
+  const endRaw = p.endDate ?? p.leftDate ?? p.contractEnd ?? null;
+  if (endRaw) {
+    const endDt = new Date(endRaw);
+    if (!Number.isNaN(endDt.getTime()) && endDt.toISOString() < '2026-06-01T00:00:00Z') {
+      return false;
+    }
+  }
+
+  const updatedRaw = p.updatedAt ?? p.lastUpdated ?? p.updated_at ?? null;
+  if (updatedRaw) {
+    const updDt = new Date(updatedRaw);
+    if (!Number.isNaN(updDt.getTime()) && updDt.getUTCFullYear() < 2026) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clubFilter, nowIso }) {
   // Fetch team IDs from /leagues/{id}/teams (fallback to /standings)
   let rawTeams = [];
@@ -409,9 +442,10 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
   }
   const targets = Array.from(targetsByClub.values());
 
-  const byKey = new Map();
   const warnings = [];
   let clubsProcessed = 0;
+  let totalPlayersUpdated = 0;
+  let filteredOutCount = 0;
   let samplePlayer = null;
 
   for (let i = 0; i < targets.length; i += 1) {
@@ -421,25 +455,31 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
         `${goalBaseUrl}/teams/${encodeURIComponent(teamId)}/players`,
         goalApiKey
       );
-      const players = extractArray(sqPayload, ['squad', 'players', 'roster']);
-      if (!samplePlayer && players.length > 0) {
-        samplePlayer = players[0];
+      const rawPlayers = extractArray(sqPayload, ['squad', 'players', 'roster']);
+      if (!samplePlayer && rawPlayers.length > 0) {
+        samplePlayer = rawPlayers[0];
       }
-      clubsProcessed += 1;
 
-      for (const p of players) {
+      const clubMap = new Map();
+      for (const p of rawPlayers) {
+        if (!isActive2026Player(p)) {
+          filteredOutCount += 1;
+          continue;
+        }
+
         const name = String(p?.name ?? p?.playerName ?? p?.fullName ?? p?.player?.name ?? '').trim();
         if (!name) continue;
         const rawNum =
           p?.shirtNumber ?? p?.jerseyNumber ?? p?.jersey ?? p?.number ?? p?.player?.shirtNumber ?? null;
         const playerId = String(p?.id ?? p?.playerId ?? p?.player?.id ?? `${clubId}-${slugify(name)}`);
         const rawAge = p?.age ?? p?.player?.age ?? null;
-        const parsedAge = rawAge !== null && rawAge !== undefined && Number.isFinite(Number(rawAge)) ? Number(rawAge) : null;
+        const parsedAge =
+          rawAge !== null && rawAge !== undefined && Number.isFinite(Number(rawAge)) ? Number(rawAge) : null;
         const dob = p?.dob ?? p?.dateOfBirth ?? p?.birthDate ?? p?.player?.dob ?? null;
         const nationality = p?.nationality ?? p?.country ?? p?.player?.nationality ?? null;
         const rawPos = p?.position ?? p?.role ?? p?.player?.position ?? '';
 
-        byKey.set(`${clubId}:${playerId}`, {
+        clubMap.set(playerId, {
           league_id: LEAGUE_ID,
           season: SEASON,
           club_id: clubId,
@@ -457,6 +497,34 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
           updated_at: nowIso,
         });
       }
+
+      const clubRows = Array.from(clubMap.values());
+      // Replace this club's rows ONLY when we have a non-empty fresh roster
+      if (clubRows.length > 0) {
+        const { error: delErr } = await supabase
+          .from('club_squads')
+          .delete()
+          .eq('league_id', LEAGUE_ID)
+          .eq('season', SEASON)
+          .eq('club_id', clubId);
+        if (delErr) {
+          logSupabasePermHint('club_squads', delErr);
+          throw delErr;
+        }
+
+        const { error: insErr } = await supabase
+          .from('club_squads')
+          .upsert(clubRows, { onConflict: 'league_id,season,club_id,player_id' });
+        if (insErr) {
+          logSupabasePermHint('club_squads', insErr);
+          throw insErr;
+        }
+
+        totalPlayersUpdated += clubRows.length;
+        clubsProcessed += 1;
+      } else {
+        warnings.push(`${clubId}: 0 active 2026-27 players after filtering (existing rows preserved)`);
+      }
     } catch (err) {
       warnings.push(`${clubId}: ${err?.message || err}`);
     }
@@ -466,16 +534,16 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
     }
   }
 
-  const rows = Array.from(byKey.values());
-  if (rows.length === 0) {
+  if (totalPlayersUpdated === 0) {
     return {
       status: 422,
       body: {
         ok: false,
         mode: 'goal-api-squads',
-        error: 'No squad players mapped from GOAL API. Existing data preserved.',
+        error: 'No active 2026-27 squad players mapped from GOAL API. Existing data preserved.',
         clubsProcessed,
         playersUpdated: 0,
+        filteredOutCount,
         teamsChecked: targets.length,
         samplePlayer,
         warnings,
@@ -483,20 +551,14 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
     };
   }
 
-  const { error } = await supabase
-    .from('club_squads')
-    .upsert(rows, { onConflict: 'league_id,season,club_id,player_id' });
-  if (error) {
-    logSupabasePermHint('club_squads', error);
-    throw error;
-  }
-
   return {
     status: 200,
     summary: {
       clubsProcessed,
-      playersUpdated: rows.length,
+      playersUpdated: totalPlayersUpdated,
+      filteredOutCount,
       teamsSynced: targets.length,
+      samplePlayer,
       warnings,
       goalLeagueId,
     },
