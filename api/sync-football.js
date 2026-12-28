@@ -404,8 +404,10 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
     targets.push({ clubId, teamId: String(teamId) });
   }
 
-  const rows = [];
+  const byKey = new Map();
   const warnings = [];
+  let clubsProcessed = 0;
+  let samplePlayer = null;
 
   for (let i = 0; i < targets.length; i += 1) {
     const { clubId, teamId } = targets[i];
@@ -414,23 +416,39 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
         `${goalBaseUrl}/teams/${encodeURIComponent(teamId)}/squad`,
         goalApiKey
       );
-      const players = extractArray(sqPayload, ['squad', 'players']);
+      const players = extractArray(sqPayload, ['squad', 'players', 'roster']);
+      if (!samplePlayer && players.length > 0) {
+        samplePlayer = players[0];
+      }
+      clubsProcessed += 1;
+
       for (const p of players) {
-        const name = String(p?.name ?? p?.playerName ?? '').trim();
+        const name = String(p?.name ?? p?.playerName ?? p?.fullName ?? p?.player?.name ?? '').trim();
         if (!name) continue;
-        const rawNum = p?.jerseyNumber ?? p?.shirtNumber ?? p?.number ?? null;
-        rows.push({
+        const rawNum =
+          p?.shirtNumber ?? p?.jerseyNumber ?? p?.jersey ?? p?.number ?? p?.player?.shirtNumber ?? null;
+        const playerId = String(p?.id ?? p?.playerId ?? p?.player?.id ?? `${clubId}-${slugify(name)}`);
+        const rawAge = p?.age ?? p?.player?.age ?? null;
+        const parsedAge = rawAge !== null && rawAge !== undefined && Number.isFinite(Number(rawAge)) ? Number(rawAge) : null;
+        const dob = p?.dob ?? p?.dateOfBirth ?? p?.birthDate ?? p?.player?.dob ?? null;
+        const nationality = p?.nationality ?? p?.country ?? p?.player?.nationality ?? null;
+        const rawPos = p?.position ?? p?.role ?? p?.player?.position ?? '';
+
+        byKey.set(`${clubId}:${playerId}`, {
           league_id: LEAGUE_ID,
           season: SEASON,
           club_id: clubId,
-          player_id: String(p?.id || `${clubId}-${slugify(name)}`),
+          player_id: playerId,
           name,
-          position: normalizePosition(p?.position ?? p?.role ?? ''),
+          position: normalizePosition(rawPos),
           jersey_number:
             rawNum !== null && rawNum !== undefined && String(rawNum).trim() !== ''
               ? String(rawNum).trim()
               : 'TBC',
-          role: p?.position ? String(p.position).trim() : null,
+          role: rawPos ? String(rawPos).trim() : null,
+          nationality: nationality ? String(nationality).trim() : null,
+          age: parsedAge,
+          dob: dob ? String(dob).trim() : null,
           updated_at: nowIso,
         });
       }
@@ -443,13 +461,18 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
     }
   }
 
+  const rows = Array.from(byKey.values());
   if (rows.length === 0) {
     return {
       status: 422,
       body: {
         ok: false,
+        mode: 'goal-api-squads',
         error: 'No squad players mapped from GOAL API. Existing data preserved.',
+        clubsProcessed,
+        playersUpdated: 0,
         teamsChecked: targets.length,
+        samplePlayer,
         warnings,
       },
     };
@@ -466,7 +489,8 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
   return {
     status: 200,
     summary: {
-      squadPlayersUpdated: rows.length,
+      clubsProcessed,
+      playersUpdated: rows.length,
       teamsSynced: targets.length,
       warnings,
       goalLeagueId,

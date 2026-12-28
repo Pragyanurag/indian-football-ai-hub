@@ -88,6 +88,9 @@ create table if not exists public.club_squads (
   position text not null default 'MF',
   jersey_number text not null default 'TBC',
   role text,
+  nationality text,
+  age int,
+  dob text,
   updated_at timestamptz not null default now(),
   unique (league_id, season, club_id, player_id)
 );

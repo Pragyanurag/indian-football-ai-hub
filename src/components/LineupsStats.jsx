@@ -20,19 +20,25 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
   const selectedClub = clubMap[selectedClubId] || standings[0];
   const squadData = useMemo(() => {
     const syncedPlayers = cloudSquads[selectedClubId];
-    if (Array.isArray(syncedPlayers) && syncedPlayers.length >= 11) {
+    if (Array.isArray(syncedPlayers) && syncedPlayers.length > 0) {
       return {
         defaultFormation: '4-2-3-1',
+        source: 'supabase',
         players: syncedPlayers.map((p) => ({
           id: p.player_id,
           name: p.name,
           pos: p.position || 'MF',
           number: p.jersey_number || 'TBC',
           role: p.role || null,
+          nationality: p.nationality || null,
+          age: p.age ?? null,
         })),
       };
     }
-    return getClubSquad(selectedClubId, selectedClub?.club_name || selectedClubId.toUpperCase());
+    return {
+      ...getClubSquad(selectedClubId, selectedClub?.club_name || selectedClubId.toUpperCase()),
+      source: 'fallback',
+    };
   }, [selectedClubId, selectedClub, cloudSquads]);
 
   const [formation, setFormation] = useState(squadData.defaultFormation || '4-2-3-1');
@@ -414,7 +420,11 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
                 <span>{selectedClub?.short_code} Squad Bench</span>
                 <span className="bench-count">
                   {benchPlayers.length} available
-                  {squadData.isPlaceholder ? ' • Placeholder TBC squad' : ''}
+                  {squadData.source === 'supabase'
+                    ? ' • Synced from Supabase'
+                    : squadData.isPlaceholder
+                    ? ' • Placeholder TBC squad'
+                    : ''}
                 </span>
               </div>
               {benchPlayers.length === 0 ? (
