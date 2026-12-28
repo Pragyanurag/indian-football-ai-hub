@@ -2,9 +2,14 @@
  * /api/sync-football.js (Vercel Serverless Function)
  * Automatically fetches live 2026-27 ISL standings, fixtures, and club squads
  * using the existing universal-ai-search-router (`needSearch: true`), validates
- * all math (`gd === gf - ga`), and upserts into Supabase.
+ * all math (`gd = gf - ga`), and upserts into Supabase.
  *
- * Triggered nightly by GitHub Actions cron or Supabase pg_cron after match hours.
+ * Query params:
+ *   - ?type=core     (default) Syncs standings + fixtures (stays well under 8k TPM)
+ *   - ?type=standings Syncs standings only
+ *   - ?type=fixtures  Syncs fixtures only
+ *   - ?type=squads    Syncs club squads only (optional &club=neufc for single club)
+ *   - ?type=all       Syncs standings, fixtures, and concise squads sequentially
  *
  * Auth: Authorization: Bearer <SYNC_SECRET_KEY>
  * Server env vars required:
@@ -37,6 +42,8 @@ const CLUB_META = {
   scd:   { name: 'Sporting Club Delhi',     short_code: 'SCD',   primary_color: '#16a34a', secondary_color: '#0f172a', aliases: ['sporting club delhi', 'sc delhi', 'delhi', 'scd'] },
 };
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 function resolveClubId(raw = '') {
   const s = String(raw).toLowerCase().trim();
   if (!s) return null;
@@ -57,20 +64,76 @@ function slugify(str = '') {
     .slice(0, 40);
 }
 
-function parseJsonResponse(text = '') {
-  const cleaned = String(text)
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
+/**
+ * Safely strips markdown code fences and extracts the substring from the first
+ * `{` or `[` to its matching closing `}` or `]` (respecting JSON strings & escapes),
+ * ignoring any trailing prose so JSON.parse never fails on extra text.
+ */
+export function extractJson(rawText = '') {
+  const text = String(rawText || '')
+    .replace(/```(?:json)?\s*/gi, '')
+    .replace(/```/g, '')
     .trim();
-  try {
-    return JSON.parse(cleaned);
-  } catch {
-    const start = cleaned.indexOf('{');
-    const end = cleaned.lastIndexOf('}');
-    if (start !== -1 && end > start) {
-      return JSON.parse(cleaned.slice(start, end + 1));
+
+  const objStart = text.indexOf('{');
+  const arrStart = text.indexOf('[');
+  let start = -1;
+  if (objStart !== -1 && arrStart !== -1) {
+    start = Math.min(objStart, arrStart);
+  } else {
+    start = objStart !== -1 ? objStart : arrStart;
+  }
+
+  if (start === -1) {
+    const snippet = text.slice(0, 240);
+    console.error('[sync-football] extractJson: no JSON start token. Snippet:', snippet);
+    throw new Error(`No JSON object/array found in router response. Snippet: ${snippet}`);
+  }
+
+  const openChar = text[start];
+  const closeChar = openChar === '{' ? '}' : ']';
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
     }
-    throw new Error('Router returned non-JSON payload.');
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+
+  const candidate =
+    end !== -1
+      ? text.slice(start, end + 1)
+      : text.slice(start, Math.max(text.lastIndexOf('}'), text.lastIndexOf(']')) + 1);
+
+  try {
+    return JSON.parse(candidate);
+  } catch (err) {
+    const snippet = candidate.slice(0, 280);
+    console.error('[sync-football] extractJson parse failed:', err.message, '| Snippet:', snippet);
+    throw new Error(`JSON parse failed: ${err.message}. Snippet: ${snippet}`);
   }
 }
 
@@ -88,7 +151,6 @@ function toKickoffIso(dateStr, timeIstStr) {
     if (m[3] === 'AM' && hh === 12) hh = 0;
   }
   const pad = (n) => String(n).padStart(2, '0');
-  // Explicit IST offset (+05:30)
   return new Date(`${d}T${pad(hh)}:${pad(mm)}:00+05:30`).toISOString();
 }
 
@@ -114,34 +176,85 @@ function normalizePosition(pos = '') {
   return 'MF';
 }
 
-async function queryRouterJson({ routerUrl, routerSecret, prompt, searchQuery, systemPrompt }) {
+/**
+ * Calls universal-ai-search-router with per-fetch timeout and 1 retry on 429/5xx/abort.
+ * Uses compact maxResults/maxTokens to avoid Groq 8k TPM rate limits.
+ */
+async function queryRouterJson({
+  routerUrl,
+  routerSecret,
+  prompt,
+  searchQuery,
+  systemPrompt,
+  maxResults = 5,
+  maxTokens = 1200,
+  timeoutMs = 22000,
+  retries = 1,
+}) {
   const headers = { 'Content-Type': 'application/json' };
   if (routerSecret) headers.Authorization = `Bearer ${routerSecret}`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 35000);
-  try {
-    const res = await fetch(routerUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        task: 'indian-football-sync',
-        prompt,
-        searchQuery,
-        systemPrompt,
-        needSearch: true,
-        forceRefresh: true,
-        maxResults: 8,
-      }),
-      signal: controller.signal,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.content) {
-      throw new Error(data?.error || `Router HTTP ${res.status}`);
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(routerUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          task: 'indian-football-sync',
+          prompt,
+          searchQuery,
+          systemPrompt,
+          needSearch: true,
+          forceRefresh: attempt === 0,
+          maxResults,
+          maxTokens,
+          temperature: 0.1,
+        }),
+        signal: controller.signal,
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 429 || res.status >= 500) {
+        const msg = data?.error || `Router HTTP ${res.status}`;
+        lastErr = new Error(msg);
+        if (attempt < retries) {
+          console.warn(`[sync-football] retry ${attempt + 1} after ${msg}`);
+          await sleep(1800 * (attempt + 1));
+          continue;
+        }
+        throw lastErr;
+      }
+
+      if (!res.ok || !data?.content) {
+        throw new Error(data?.error || `Router HTTP ${res.status}`);
+      }
+
+      return extractJson(data.content);
+    } catch (err) {
+      lastErr = err?.name === 'AbortError' ? new Error(`Router timed out after ${timeoutMs}ms`) : err;
+      if (attempt < retries && (err?.name === 'AbortError' || /429|rate limit|timeout/i.test(lastErr.message))) {
+        console.warn(`[sync-football] retry ${attempt + 1} after: ${lastErr.message}`);
+        await sleep(1800 * (attempt + 1));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      clearTimeout(timer);
     }
-    return parseJsonResponse(data.content);
-  } finally {
-    clearTimeout(timer);
+  }
+  throw lastErr || new Error('Router request failed.');
+}
+
+function getQueryParam(req, name) {
+  if (req.query && req.query[name] !== undefined) return String(req.query[name]);
+  try {
+    const url = new URL(req.url || '', 'http://localhost');
+    return url.searchParams.get(name) || '';
+  } catch {
+    return '';
   }
 }
 
@@ -174,8 +287,13 @@ export default async function handler(req, res) {
     auth: { persistSession: false },
   });
 
+  // ?type=core (default: standings + fixtures), ?type=standings, ?type=fixtures, ?type=squads, ?type=all
+  const syncType = (getQueryParam(req, 'type') || 'core').toLowerCase().trim();
+  const clubParam = resolveClubId(getQueryParam(req, 'club'));
+
   const nowIso = new Date().toISOString();
   const summary = {
+    syncType,
     standingsUpdated: 0,
     fixturesUpdated: 0,
     squadPlayersUpdated: 0,
@@ -196,7 +314,6 @@ export default async function handler(req, res) {
     let rawFixtures = manualPayload?.fixtures || [];
     let rawSquads = manualPayload?.squads || [];
 
-    // Automatic live fetch via universal-ai-search-router (needSearch: true)
     if (!manualPayload) {
       if (!routerUrl) {
         return res.status(503).json({
@@ -206,60 +323,97 @@ export default async function handler(req, res) {
       }
 
       const jsonOnlySystem =
-        'You are a strict JSON data extractor for Indian Super League (ISL) 2026-27. ' +
-        'Return ONLY a single valid JSON object with NO markdown fences, NO prose, and NO comments. ' +
-        'Use ONLY facts found in the web search results. Do NOT invent jersey numbers (use "TBC" if missing).';
+        'Strict JSON extractor. Output ONLY minified valid JSON with no markdown, no prose, no notes. Unknown jersey numbers = "TBC".';
 
-      // a) Live 2026-27 ISL standings for all 13 clubs
-      try {
-        const standingsData = await queryRouterJson({
-          routerUrl,
-          routerSecret,
-          searchQuery: 'ISL 2026-27 Indian Super League standings points table 13 clubs latest',
-          systemPrompt: jsonOnlySystem,
-          prompt:
-            'Extract the latest 2026-27 ISL standings for all 13 clubs (Bengaluru FC, Chennaiyin FC, Churchill Brothers SC, East Bengal FC, FC Goa, Inter Kashi, Kerala Blasters FC, Mohun Bagan Super Giant, Mumbai City FC, NorthEast United FC, Odisha FC, Punjab FC, Sporting Club Delhi). ' +
-            'Return JSON: {"standings":[{"club":"string","gp":number,"w":number,"d":number,"l":number,"gf":number,"ga":number,"gd":number,"pts":number,"form":["W","D","L"]}]}',
-        });
-        rawStandings = Array.isArray(standingsData?.standings) ? standingsData.standings : [];
-      } catch (err) {
-        summary.warnings.push(`standings_fetch: ${err.message}`);
+      const shouldFetchStandings = syncType === 'core' || syncType === 'standings' || syncType === 'all';
+      const shouldFetchFixtures = syncType === 'core' || syncType === 'fixtures' || syncType === 'all';
+      const shouldFetchSquads = syncType === 'squads' || syncType === 'all';
+
+      // a) Compact live 2026-27 ISL standings for all 13 clubs
+      if (shouldFetchStandings) {
+        try {
+          const standingsData = await queryRouterJson({
+            routerUrl,
+            routerSecret,
+            maxResults: 5,
+            maxTokens: 1100,
+            searchQuery: 'ISL 2026-27 points table standings 13 clubs',
+            systemPrompt: jsonOnlySystem,
+            prompt:
+              'Compact JSON only for 2026-27 ISL standings (all 13 clubs): {"standings":[{"club":"BFC","gp":0,"w":0,"d":0,"l":0,"gf":0,"ga":0,"pts":0,"form":"WWDLW"}]}',
+          });
+          rawStandings = Array.isArray(standingsData?.standings)
+            ? standingsData.standings
+            : Array.isArray(standingsData)
+            ? standingsData
+            : [];
+        } catch (err) {
+          summary.warnings.push(`standings_fetch: ${err.message}`);
+        }
       }
 
-      // b) Upcoming 2026-27 ISL fixtures
-      try {
-        const fixturesData = await queryRouterJson({
-          routerUrl,
-          routerSecret,
-          searchQuery: 'ISL 2026-27 upcoming fixtures schedule dates IST venue',
-          systemPrompt: jsonOnlySystem,
-          prompt:
-            'Extract upcoming (and most recent completed) 2026-27 ISL fixtures from search results. ' +
-            'Return JSON: {"fixtures":[{"date":"YYYY-MM-DD","time_ist":"19:30","home_team":"string","away_team":"string","venue":"string","status":"upcoming|completed","matchday":number,"home_score":null,"away_score":null}]}',
-        });
-        rawFixtures = Array.isArray(fixturesData?.fixtures) ? fixturesData.fixtures : [];
-      } catch (err) {
-        summary.warnings.push(`fixtures_fetch: ${err.message}`);
+      // Small pause to avoid Groq 429 burst between consecutive router calls
+      if (shouldFetchStandings && shouldFetchFixtures) {
+        await sleep(1200);
       }
 
-      // c) Current 2026-27 ISL club squads/rosters
-      try {
-        const squadsData = await queryRouterJson({
-          routerUrl,
-          routerSecret,
-          searchQuery: 'ISL 2026-27 club squads rosters players list Mohun Bagan Bengaluru NorthEast East Bengal FC Goa',
-          systemPrompt: jsonOnlySystem,
-          prompt:
-            'Extract current 2026-27 ISL club squads found in search results (use "TBC" for any unverified jersey number). ' +
-            'Return JSON: {"squads":[{"club":"string","players":[{"name":"string","position":"GK|DF|MF|FW","number":"TBC","role":"string"}]}]}',
-        });
-        rawSquads = Array.isArray(squadsData?.squads) ? squadsData.squads : [];
-      } catch (err) {
-        summary.warnings.push(`squads_fetch: ${err.message}`);
+      // b) Compact upcoming 2026-27 ISL fixtures
+      if (shouldFetchFixtures) {
+        try {
+          const fixturesData = await queryRouterJson({
+            routerUrl,
+            routerSecret,
+            maxResults: 4,
+            maxTokens: 900,
+            searchQuery: 'ISL 2026-27 upcoming fixtures schedule IST',
+            systemPrompt: jsonOnlySystem,
+            prompt:
+              'Compact JSON only for next 8 upcoming ISL 2026-27 fixtures: {"fixtures":[{"date":"YYYY-MM-DD","time_ist":"19:30","home_team":"BFC","away_team":"NEUFC","venue":"City","status":"upcoming","matchday":11}]}',
+          });
+          rawFixtures = Array.isArray(fixturesData?.fixtures)
+            ? fixturesData.fixtures
+            : Array.isArray(fixturesData)
+            ? fixturesData
+            : [];
+        } catch (err) {
+          summary.warnings.push(`fixtures_fetch: ${err.message}`);
+        }
+      }
+
+      if (shouldFetchSquads && (shouldFetchStandings || shouldFetchFixtures)) {
+        await sleep(1500);
+      }
+
+      // c) Optional concise squads/key XI fetch (run via ?type=squads to stay under 8k TPM)
+      if (shouldFetchSquads) {
+        try {
+          const targetClubLabel = clubParam
+            ? `${CLUB_META[clubParam].name} (${CLUB_META[clubParam].short_code})`
+            : 'NEUFC, BFC, MBSG, FCG, EBFC';
+          const squadsData = await queryRouterJson({
+            routerUrl,
+            routerSecret,
+            maxResults: 4,
+            maxTokens: 1200,
+            searchQuery: clubParam
+              ? `${CLUB_META[clubParam].name} ISL 2026-27 squad players`
+              : 'ISL 2026-27 key squad players starting XI clubs',
+            systemPrompt: jsonOnlySystem,
+            prompt:
+              `Compact JSON only with key 11-14 players for ${targetClubLabel} (no prose, number="TBC" if unverified): {"squads":[{"club":"CODE","players":[{"name":"Full Name","position":"GK|DF|MF|FW","number":"TBC"}]}]}`,
+          });
+          rawSquads = Array.isArray(squadsData?.squads)
+            ? squadsData.squads
+            : Array.isArray(squadsData)
+            ? squadsData
+            : [];
+        } catch (err) {
+          summary.warnings.push(`squads_fetch: ${err.message}`);
+        }
       }
     }
 
-    // 1. Validate (gd === gf - ga) and upsert standings
+    // 1. Always compute gd = gf - ga in code before upserting standings
     if (rawStandings.length > 0) {
       const rows = [];
       for (const item of rawStandings) {
@@ -271,10 +425,14 @@ export default async function handler(req, res) {
         const l = Math.max(0, Number(item.l ?? item.lost) || 0);
         const gf = Math.max(0, Number(item.gf) || 0);
         const ga = Math.max(0, Number(item.ga) || 0);
-        const expectedGd = gf - ga;
-        if (item.gd !== undefined && Number(item.gd) !== expectedGd) {
+
+        // Enforce exact deterministic goal difference
+        const computedGd = gf - ga;
+        if (item.gd !== undefined && Number(item.gd) !== computedGd) {
           summary.gdCorrections += 1;
         }
+        item.gd = computedGd;
+
         const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(item.gp ?? item.played) || 0);
         rows.push({
           league_id: LEAGUE_ID,
@@ -357,7 +515,10 @@ export default async function handler(req, res) {
             player_id: `${clubId}-${slugify(name)}`,
             name,
             position: normalizePosition(p.position || p.role),
-            jersey_number: jersey !== undefined && jersey !== null && String(jersey).trim() !== '' ? String(jersey).trim() : 'TBC',
+            jersey_number:
+              jersey !== undefined && jersey !== null && String(jersey).trim() !== ''
+                ? String(jersey).trim()
+                : 'TBC',
             role: p.role ? String(p.role).trim() : null,
             updated_at: nowIso,
           });
