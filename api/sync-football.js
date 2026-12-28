@@ -395,14 +395,19 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
     rawTeams = extractArray(stPayload, ['standings', 'table']);
   }
 
-  const targets = [];
+  const targetsByClub = new Map();
+  const seenTeamIds = new Set();
   for (const t of rawTeams) {
     const clubId = resolveClubId(t?.name, t?.teamName, t?.team?.name, t?.shortName);
     const teamId = t?.id ?? t?.teamId ?? t?.team?.id;
     if (!clubId || !teamId) continue;
     if (clubFilter && clubId !== clubFilter) continue;
-    targets.push({ clubId, teamId: String(teamId) });
+    const tid = String(teamId);
+    if (seenTeamIds.has(tid) || targetsByClub.has(clubId)) continue;
+    seenTeamIds.add(tid);
+    targetsByClub.set(clubId, { clubId, teamId: tid });
   }
+  const targets = Array.from(targetsByClub.values());
 
   const byKey = new Map();
   const warnings = [];
@@ -413,7 +418,7 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
     const { clubId, teamId } = targets[i];
     try {
       const sqPayload = await goalApiFetch(
-        `${goalBaseUrl}/teams/${encodeURIComponent(teamId)}/squad`,
+        `${goalBaseUrl}/teams/${encodeURIComponent(teamId)}/players`,
         goalApiKey
       );
       const players = extractArray(sqPayload, ['squad', 'players', 'roster']);
