@@ -1,0 +1,22 @@
+name: Sync ISL Squads
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sync-squads:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync ISL 2026-27 Squads
+        env:
+          SYNC_ENDPOINT_URL: ${{ secrets.SYNC_ENDPOINT_URL }}
+          SYNC_SECRET_KEY: ${{ secrets.SYNC_SECRET_KEY }}
+        run: |
+          if [ -z "$SYNC_ENDPOINT_URL" ]; then
+            echo "SYNC_ENDPOINT_URL secret not configured yet — skipping."
+            exit 0
+          fi
+          curl --fail-with-body --max-time 60 -sS -X POST "${SYNC_ENDPOINT_URL}?type=squads" \
+            -H "Authorization: Bearer $SYNC_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{}'
