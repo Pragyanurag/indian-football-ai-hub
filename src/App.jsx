@@ -53,6 +53,8 @@ export default function App() {
           .select('*')
           .eq('league_id', selectedLeague.id)
           .eq('season', selectedLeague.season)
+          .gte('kickoff_iso', '2026-08-01T00:00:00Z')
+          .lte('kickoff_iso', '2027-07-31T23:59:59Z')
           .order('kickoff_iso', { ascending: true }),
         supabase
           .from('player_stats')

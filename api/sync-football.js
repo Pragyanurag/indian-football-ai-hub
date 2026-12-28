@@ -249,6 +249,16 @@ async function syncStandings({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, 
   };
 }
 
+const SEASON_START_ISO = '2026-08-01T00:00:00Z';
+const SEASON_END_ISO = '2027-07-31T23:59:59Z';
+
+function isCurrentSeasonFixture(fx, kickoffIso) {
+  if (kickoffIso < SEASON_START_ISO || kickoffIso > SEASON_END_ISO) return false;
+  const seasonLabel = String(fx?.season ?? fx?.seasonName ?? '').trim();
+  if (seasonLabel && !/(2026|26[-/]27)/.test(seasonLabel)) return false;
+  return true;
+}
+
 async function syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, nowIso }) {
   const allFixtures = [];
   let offset = 0;
@@ -276,6 +286,8 @@ async function syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, n
   }
 
   const byId = new Map();
+  let skippedOldSeason = 0;
+
   for (const fx of allFixtures) {
     const homeId = resolveClubId(
       fx?.homeTeam?.name,
@@ -297,8 +309,14 @@ async function syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, n
     const dt = rawKickoff ? new Date(rawKickoff) : null;
     if (!dt || Number.isNaN(dt.getTime())) continue;
     const kickoffIso = dt.toISOString();
-    const dateKey = kickoffIso.slice(0, 10).replace(/-/g, '');
 
+    // Strictly keep only 2026-27 ISL season fixtures
+    if (!isCurrentSeasonFixture(fx, kickoffIso)) {
+      skippedOldSeason += 1;
+      continue;
+    }
+
+    const dateKey = kickoffIso.slice(0, 10).replace(/-/g, '');
     const status = normalizeFixtureStatus(fx?.status ?? fx?.matchStatus);
     const homeScoreRaw = fx?.homeScore ?? fx?.score?.home ?? fx?.homeGoals ?? null;
     const awayScoreRaw = fx?.awayScore ?? fx?.score?.away ?? fx?.awayGoals ?? null;
@@ -329,8 +347,9 @@ async function syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, n
       status: 422,
       body: {
         ok: false,
-        error: 'No valid ISL fixtures mapped from GOAL API response. Existing data preserved.',
+        error: 'No valid 2026-27 ISL fixtures mapped from GOAL API response. Existing data preserved.',
         rawCount: allFixtures.length,
+        skippedOldSeason,
         goalLeagueId,
       },
     };
@@ -346,7 +365,12 @@ async function syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, n
 
   return {
     status: 200,
-    summary: { fixturesUpdated: rows.length, rawCount: allFixtures.length, goalLeagueId },
+    summary: {
+      fixturesUpdated: rows.length,
+      skippedOldSeason,
+      rawCount: allFixtures.length,
+      goalLeagueId,
+    },
   };
 }
 
