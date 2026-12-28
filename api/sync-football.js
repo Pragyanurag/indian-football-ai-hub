@@ -189,32 +189,42 @@ export default async function handler(req, res) {
     }
 
     const byClubId = new Map();
-    for (const item of rawStandings) {
+    for (const row of rawStandings) {
       const clubId = resolveClubId(
-        item?.team?.name,
-        item?.team?.shortName,
-        item?.club,
-        item?.club_id,
-        item?.club_name,
-        item?.name
+        row?.team?.name,
+        row?.teamName,
+        row?.team?.shortName,
+        row?.club,
+        row?.club_id,
+        row?.club_name,
+        row?.name
       );
       if (!clubId) continue;
 
       const meta = CLUB_META[clubId];
-      const w = Math.max(0, Number(item.won ?? item.w ?? item.wins) || 0);
-      const d = Math.max(0, Number(item.drawn ?? item.d ?? item.draws) || 0);
-      const l = Math.max(0, Number(item.lost ?? item.l ?? item.losses) || 0);
-      const gf = Math.max(0, Number(item.goalsFor ?? item.gf ?? item.goals_for) || 0);
-      const ga = Math.max(0, Number(item.goalsAgainst ?? item.ga ?? item.goals_against) || 0);
+      const w = Math.max(0, Number(row.won ?? row.wins ?? row.all?.win ?? row.w) || 0);
+      const d = Math.max(0, Number(row.drawn ?? row.draws ?? row.all?.draw ?? row.d) || 0);
+      const l = Math.max(0, Number(row.lost ?? row.losses ?? row.all?.lose ?? row.l) || 0);
+      const gf = Math.max(
+        0,
+        Number(row.goalsFor ?? row.goals_for ?? row.scored ?? row.all?.goals?.for ?? row.gf) || 0
+      );
+      const ga = Math.max(
+        0,
+        Number(row.goalsAgainst ?? row.goals_against ?? row.conceded ?? row.all?.goals?.against ?? row.ga) || 0
+      );
 
       // Always compute gd = gf - ga deterministically in code
-      const computedGd = gf - ga;
-      const reportedGd = item.goalDifference ?? item.gd;
+      const computedGd = Number(gf) - Number(ga);
+      const reportedGd = row.goalDifference ?? row.gd;
       if (reportedGd !== undefined && Number(reportedGd) !== computedGd) {
         summary.gdCorrections += 1;
       }
 
-      const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(item.played ?? item.gp ?? item.gamesPlayed) || 0);
+      const gpRaw =
+        row.played ?? row.matchesPlayed ?? row.gamesPlayed ?? row.all?.played ?? row.gp;
+      const gp = w + d + l > 0 ? w + d + l : Math.max(0, Number(gpRaw) || 0);
+
       byClubId.set(clubId, {
         league_id: LEAGUE_ID,
         season: SEASON,
@@ -230,7 +240,7 @@ export default async function handler(req, res) {
         gf,
         ga,
         total_games: 24,
-        form: normalizeForm(item.form),
+        form: normalizeForm(row.form ?? ''),
         updated_at: nowIso,
       });
     }
@@ -253,6 +263,7 @@ export default async function handler(req, res) {
         rawCount: rawStandings.length,
         allZeroGoals,
         goalLeagueId: summary.goalLeagueId,
+        ...(allZeroGoals ? { sampleRow: rawStandings[0] || null } : {}),
       });
     }
 
