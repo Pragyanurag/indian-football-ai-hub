@@ -616,11 +616,17 @@ export default async function handler(req, res) {
       });
     }
 
+    if (syncType === 'squads') {
+      return res.status(200).json({
+        ok: true,
+        mode: 'locked-verified-squads',
+        message: 'Squads are managed via verified Supabase seed in club_squads (2026-27).',
+      });
+    }
+
     let result;
     if (syncType === 'fixtures') {
       result = await syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, nowIso });
-    } else if (syncType === 'squads') {
-      result = await syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clubFilter, nowIso });
     } else {
       result = await syncStandings({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, nowIso, manualStandings });
     }
