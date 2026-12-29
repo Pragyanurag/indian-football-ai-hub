@@ -63,6 +63,41 @@ function normalizeName(name = '') {
     .trim();
 }
 
+// Club-scoped alias lookup for minor ESPN <-> club_squads spelling/middle-name differences
+const NAME_ALIASES = {
+  neufc: {
+    'gurmeet singh chahal': 'gurmeet singh',
+    'alaeddine ajaray': 'alaeddine ajaraie',
+    'madih talal': 'madih talal',
+  },
+  bfc: {
+    'nikhil poojari': 'nikhil poojary',
+    'naorem roshan singh': 'roshan singh',
+    'roshan singh naorem': 'naorem roshan singh',
+    'chinglensana singh konsham': 'chinglensana singh',
+    'chinglensana konsham': 'chinglensana singh',
+    'udanta singh kumam': 'udanta singh',
+  },
+  ebfc: {
+    'naorem mahesh singh': 'mahesh singh',
+    'mahesh singh naorem': 'naorem mahesh singh',
+    'jeakson singh thounaojam': 'jeakson singh',
+    'jeakson thounaojam': 'jeakson singh',
+  },
+  mcfc: {
+    'bipin singh thounaojam': 'bipin singh',
+    'bipin thounaojam': 'bipin singh',
+  },
+  fcg: {
+    'udanta singh kumam': 'udanta singh',
+  },
+};
+
+function getFirstName(name = '') {
+  const parts = normalizeName(name).split(' ').filter(Boolean);
+  return parts[0] || '';
+}
+
 function getLastName(name = '') {
   const parts = normalizeName(name).split(' ').filter(Boolean);
   if (parts.length === 0) return '';
@@ -70,6 +105,14 @@ function getLastName(name = '') {
     return parts[parts.length - 2];
   }
   return parts[parts.length - 1];
+}
+
+function matchesClubAlias(clubId, normEspn, normSquad) {
+  const aliases = NAME_ALIASES[clubId];
+  if (!aliases) return false;
+  if (aliases[normEspn] && aliases[normEspn] === normSquad) return true;
+  if (aliases[normSquad] && aliases[normSquad] === normEspn) return true;
+  return false;
 }
 
 function normalizeJersey(val) {
@@ -247,14 +290,31 @@ export default async function handler(req, res) {
           } else {
             // Rule 1 + Rule 3: Club-First Scoping + Strict Confidence Gate
             const normFull = normalizeName(espnName);
+            const firstName = getFirstName(espnName);
             const lastName = getLastName(espnName);
 
+            // 3a) Exact normalized full name match
             squadMatch = clubRoster.find((p) => normalizeName(p.name) === normFull) || null;
-            if (!squadMatch && espnJersey && lastName) {
+
+            // 3b) Club-scoped alias match (handles spelling / middle-name variants)
+            if (!squadMatch) {
+              squadMatch =
+                clubRoster.find((p) => matchesClubAlias(clubId, normFull, normalizeName(p.name))) ||
+                null;
+            }
+
+            // 3c) Same-club exact jersey number + (first name OR last name match)
+            if (!squadMatch && espnJersey && (firstName || lastName)) {
               squadMatch =
                 clubRoster.find((p) => {
                   const pJersey = normalizeJersey(p.jersey_number);
-                  return pJersey === espnJersey && getLastName(p.name) === lastName;
+                  if (!pJersey || pJersey !== espnJersey) return false;
+                  const pFirst = getFirstName(p.name);
+                  const pLast = getLastName(p.name);
+                  return (
+                    (lastName && pLast === lastName) ||
+                    (firstName && pFirst === firstName)
+                  );
                 }) || null;
             }
 

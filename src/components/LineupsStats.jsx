@@ -168,8 +168,8 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
       return {
         defaultFormation: '4-2-3-1',
         players: syncedPlayers.map((p) => ({
-          id: p.player_id,
-          name: p.name,
+          id: p.player_id || p.id,
+          name: p.name || p.full_name || p.display_name || 'Player',
           pos: p.position || 'MF',
           number: p.jersey_number || 'TBC',
           role: p.role || null,
@@ -675,7 +675,9 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
       {!screenshotView && subMode === 'builder' && selectedPlayer && !drawerOpen && (
         <div className="mobile-peek-bar">
           <div className="peek-info">
-            <span className="peek-name">{selectedPlayer.name}</span>
+            <span className="peek-name">
+              {selectedPlayer.name || selectedPlayer.full_name || selectedPlayer.display_name || 'Player'}
+            </span>
             <span className="peek-meta">
               {selectedPlayer.number === 'TBC' ? 'TBC' : `#${selectedPlayer.number}`} •{' '}
               {selectedPlayer.pos} • Tap another player to swap

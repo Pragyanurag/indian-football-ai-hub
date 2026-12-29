@@ -5,6 +5,7 @@ import { getSofaScoreUrl } from '../lib/playerUtils';
 export function PlayerDetailsCard({ player, club, stats, isOutOfPosition = false, onClose }) {
   if (!player) return null;
 
+  const fullName = player.name || player.full_name || player.display_name || 'Player';
   const isGk = String(player.pos || '').toUpperCase() === 'GK' || Boolean(stats?.is_gk);
   const hasStats = Boolean(
     stats &&
@@ -30,7 +31,7 @@ export function PlayerDetailsCard({ player, club, stats, isOutOfPosition = false
         { label: 'Minutes', value: hasStats ? stats.minutes ?? 0 : '—' },
       ];
 
-  const sofaScoreUrl = getSofaScoreUrl(player.name, club?.club_name || '');
+  const sofaScoreUrl = getSofaScoreUrl(fullName, club?.club_name || '');
 
   return (
     <div className="pd-card">
@@ -42,7 +43,7 @@ export function PlayerDetailsCard({ player, club, stats, isOutOfPosition = false
           size={40}
         />
         <div className="pd-identity">
-          <h3 className="pd-name">{player.name}</h3>
+          <h3 className="pd-name">{fullName}</h3>
           <p className="pd-club">{club?.club_name}</p>
           <div className="pd-chips">
             <span className="pd-chip jersey">
