@@ -56,13 +56,30 @@ create table if not exists public.player_stats (
   yellow_cards int not null default 0,
   red_cards int not null default 0,
   clean_sheets int not null default 0,
+  saves int not null default 0,
+  minutes int not null default 0,
   appearances int not null default 0,
   is_gk boolean not null default false,
+  external_player_id text,
+  is_manual_override boolean not null default false,
   updated_at timestamptz not null default now(),
   unique (league_id, season, player_id)
 );
 
 create index if not exists idx_player_stats_league_season on public.player_stats (league_id, season);
+create index if not exists idx_player_stats_external_id on public.player_stats (external_player_id) where external_player_id is not null;
+
+create table if not exists public.news_items (
+  id text primary key,
+  league_id text not null default 'isl',
+  title text not null,
+  source text not null default 'ISL News',
+  published_at timestamptz not null default now(),
+  url text not null,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_news_items_league_pub on public.news_items (league_id, published_at desc);
 
 create table if not exists public.match_votes (
   id bigint generated always as identity primary key,
@@ -121,6 +138,7 @@ alter table public.player_stats enable row level security;
 alter table public.match_votes enable row level security;
 alter table public.club_squads enable row level security;
 alter table public.sync_metadata enable row level security;
+alter table public.news_items enable row level security;
 
 create policy "Public read standings" on public.standings for select to anon, authenticated using (true);
 create policy "Public read fixtures" on public.fixtures for select to anon, authenticated using (true);
@@ -128,9 +146,10 @@ create policy "Public read player_stats" on public.player_stats for select to an
 create policy "Public read match_votes" on public.match_votes for select to anon, authenticated using (true);
 create policy "Public read club_squads" on public.club_squads for select to anon, authenticated using (true);
 create policy "Public read sync_metadata" on public.sync_metadata for select to anon, authenticated using (true);
+create policy "Public read news_items" on public.news_items for select to anon, authenticated using (true);
 create policy "Public insert match_votes" on public.match_votes for insert to anon, authenticated
   with check (char_length(device_id) between 8 and 128 and choice in ('home', 'draw', 'away'));
 
 grant usage on schema public to anon, authenticated;
-grant select on public.standings, public.fixtures, public.player_stats, public.match_votes, public.match_vote_totals, public.club_squads, public.sync_metadata to anon, authenticated;
+grant select on public.standings, public.fixtures, public.player_stats, public.match_votes, public.match_vote_totals, public.club_squads, public.sync_metadata, public.news_items to anon, authenticated;
 grant insert on public.match_votes to anon, authenticated;

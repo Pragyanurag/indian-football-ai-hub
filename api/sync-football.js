@@ -565,6 +565,58 @@ async function syncSquads({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, clu
   };
 }
 
+const ESPN_NEWS_URL = 'https://site.api.espn.com/apis/site/v2/sports/soccer/ind.1/news?limit=5';
+
+async function syncNews({ supabase, nowIso }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  let data;
+  try {
+    const res = await fetch(ESPN_NEWS_URL, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`ESPN news HTTP ${res.status}`);
+    data = await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const articles = Array.isArray(data?.articles) ? data.articles.slice(0, 5) : [];
+  const rows = articles
+    .map((a, idx) => {
+      const url = a?.links?.web?.href || a?.links?.api?.self?.href || '';
+      const title = String(a?.headline || '').trim();
+      if (!title || !url || !url.startsWith('http')) return null;
+      return {
+        id: String(a?.dataSourceIdentifier || a?.id || `isl-news-${idx}-${slugify(title)}`),
+        league_id: LEAGUE_ID,
+        title,
+        source: String(a?.source || a?.byline || 'ESPN India').slice(0, 40),
+        published_at: a?.published ? new Date(a.published).toISOString() : nowIso,
+        url,
+        updated_at: nowIso,
+      };
+    })
+    .filter(Boolean);
+
+  if (rows.length > 0) {
+    const { error } = await supabase
+      .from('news_items')
+      .upsert(rows, { onConflict: 'id' });
+    if (error) {
+      logSupabasePermHint('news_items', error);
+      throw error;
+    }
+  }
+
+  return {
+    status: 200,
+    summary: { newsUpdated: rows.length },
+  };
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST' && req.method !== 'GET') {
     return res.status(405).json({ error: 'Method not allowed.' });
@@ -627,8 +679,19 @@ export default async function handler(req, res) {
     let result;
     if (syncType === 'fixtures') {
       result = await syncFixtures({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, nowIso });
+    } else if (syncType === 'news') {
+      result = await syncNews({ supabase, nowIso });
     } else {
       result = await syncStandings({ supabase, goalBaseUrl, goalLeagueId, goalApiKey, nowIso, manualStandings });
+      // Best-effort lightweight news refresh alongside standings (never fails standings sync)
+      if (result.status === 200) {
+        try {
+          const newsRes = await syncNews({ supabase, nowIso });
+          result.summary.newsUpdated = newsRes.summary.newsUpdated;
+        } catch (newsErr) {
+          console.warn('[api/sync-football] news refresh skipped:', newsErr?.message || newsErr);
+        }
+      }
     }
 
     if (result.status !== 200) {

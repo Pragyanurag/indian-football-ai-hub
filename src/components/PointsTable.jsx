@@ -1,21 +1,21 @@
+import { ExternalLink, Newspaper } from 'lucide-react';
 import ClubLogo from './ClubLogo';
 import { formatSigned } from '../lib/mathEngine';
 import { formatSyncTimestampIST } from '../lib/supabase';
+import { formatRelativeDate } from '../lib/playerUtils';
 
-export default function PointsTable({ standings, updatedAt }) {
+export default function PointsTable({ standings, updatedAt, newsItems = [] }) {
   const syncedLabel = formatSyncTimestampIST(updatedAt);
 
   return (
     <div className="tab-section">
       <div className="section-header">
         <div>
-          <h2>ISL 2026–27 Broadcast Table</h2>
-          <p className="subtext">
-            13 clubs • 24 matches each • Exact JS-computed Pts, GD (GF−GA), GR &amp; Max
-          </p>
+          <h2>ISL 2026–27 Standings</h2>
+          <p className="subtext">13 clubs • 24 matches per team</p>
         </div>
         {syncedLabel && (
-          <span className="sync-chip">Last synced: {syncedLabel}</span>
+          <span className="sync-chip">Updated {syncedLabel}</span>
         )}
       </div>
 
@@ -109,6 +109,36 @@ export default function PointsTable({ standings, updatedAt }) {
           </tbody>
         </table>
       </div>
+
+      {/* Latest ISL News Horizontal Carousel */}
+      {Array.isArray(newsItems) && newsItems.length > 0 && (
+        <section className="news-section" aria-label="Latest ISL News">
+          <div className="news-header">
+            <Newspaper size={16} />
+            <h3>Latest ISL News</h3>
+          </div>
+          <div className="news-strip">
+            {newsItems.slice(0, 5).map((item) => (
+              <a
+                key={item.id}
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="news-card"
+              >
+                <div className="news-card-meta">
+                  <span className="news-source">{item.source}</span>
+                  <span className="news-date">{formatRelativeDate(item.published_at)}</span>
+                </div>
+                <p className="news-title">{item.title}</p>
+                <span className="news-link-hint">
+                  Read article <ExternalLink size={11} />
+                </span>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

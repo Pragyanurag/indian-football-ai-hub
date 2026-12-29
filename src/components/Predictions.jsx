@@ -136,7 +136,7 @@ export default function Predictions({ fixtures, clubMap }) {
       <div className="section-header">
         <div>
           <h2>Community Predictions</h2>
-          <p className="subtext">No login required • Live anonymous fan votes synced via Supabase</p>
+          <p className="subtext">No login required • Vote on upcoming ISL matches</p>
         </div>
       </div>
 

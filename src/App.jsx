@@ -32,17 +32,18 @@ export default function App() {
   const [fixtures, setFixtures] = useState(SEED_FIXTURES);
   const [players, setPlayers] = useState(SEED_PLAYERS);
   const [cloudSquads, setCloudSquads] = useState({});
+  const [newsItems, setNewsItems] = useState([]);
   const [updatedAt, setUpdatedAt] = useState(null);
 
   const selectedLeague = LEAGUES.find((l) => l.id === leagueId) || LEAGUES[0];
 
-  // Fetch live cloud-synced rows from Supabase (falls back cleanly to seed data)
+  // Fetch live cloud-synced rows (falls back cleanly to seed data)
   useEffect(() => {
     let active = true;
     async function loadCloudData() {
       if (!supabase || !selectedLeague.active) return;
 
-      const [stRes, fxRes, plRes, sqRes, syncRes] = await Promise.all([
+      const [stRes, fxRes, plRes, sqRes, syncRes, newsRes] = await Promise.all([
         supabase
           .from('standings')
           .select('*')
@@ -71,6 +72,12 @@ export default function App() {
           .select('last_synced_at')
           .eq('key', `${selectedLeague.id}-${selectedLeague.season}`)
           .maybeSingle(),
+        supabase
+          .from('news_items')
+          .select('*')
+          .eq('league_id', selectedLeague.id)
+          .order('published_at', { ascending: false })
+          .limit(5),
       ]);
 
       if (!active) return;
@@ -95,6 +102,9 @@ export default function App() {
           grouped[row.club_id].push(row);
         }
         setCloudSquads(grouped);
+      }
+      if (!newsRes.error && newsRes.data?.length) {
+        setNewsItems(newsRes.data);
       }
     }
     loadCloudData();
@@ -176,7 +186,11 @@ export default function App() {
               <ChatAnalyzer standings={standings} players={players} />
             )}
             {activeTab === 'table' && (
-              <PointsTable standings={standings} updatedAt={updatedAt} />
+              <PointsTable
+                standings={standings}
+                updatedAt={updatedAt}
+                newsItems={newsItems}
+              />
             )}
             {activeTab === 'fixtures' && (
               <Fixtures

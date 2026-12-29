@@ -1,8 +1,31 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Trophy, Users, Camera, X, RotateCcw, ArrowLeftRight } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  closestCenter,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
+import { CSS } from '@dnd-kit/utilities';
+import {
+  Trophy,
+  Users,
+  Camera,
+  X,
+  RotateCcw,
+  ChevronRight,
+  AlertTriangle,
+} from 'lucide-react';
 import ClubLogo from './ClubLogo';
 import { FORMATIONS } from '../data/leagues';
 import { getClubSquad } from '../data/seedData';
+import { findPlayerStats, formatPitchName } from '../lib/playerUtils';
+import { PlayerDetailsCard, TeamSummaryCard } from './PlayerDetailsCard';
 
 const STAT_TABS = [
   { id: 'goals', label: 'Top Scorers' },
@@ -11,19 +34,139 @@ const STAT_TABS = [
   { id: 'clean_sheets', label: 'Clean Sheets' },
 ];
 
+function PitchSlotNode({
+  idx,
+  coord,
+  player,
+  isSelected,
+  isGkMismatch,
+  screenshotView,
+  onSelect,
+}) {
+  const dragId = `pitch:${idx}`;
+  const {
+    attributes,
+    listeners,
+    setNodeRef: setDragRef,
+    transform,
+    isDragging,
+  } = useDraggable({
+    id: dragId,
+    disabled: screenshotView || !player,
+  });
+
+  const { setNodeRef: setDropRef, isOver } = useDroppable({
+    id: dragId,
+    disabled: screenshotView,
+  });
+
+  const style = {
+    left: `${coord.x}%`,
+    top: `${coord.y}%`,
+    transform: transform
+      ? `translate(-50%, -50%) ${CSS.Translate.toString(transform)}`
+      : 'translate(-50%, -50%)',
+    opacity: isDragging ? 0.35 : 1,
+  };
+
+  return (
+    <div ref={setDropRef} className={`pitch-slot-anchor ${isOver ? 'drop-over' : ''}`} style={style}>
+      <button
+        ref={setDragRef}
+        type="button"
+        className={`pitch-node hitbox ${isSelected ? 'selected' : ''} ${
+          isGkMismatch ? 'gk-warning' : ''
+        }`}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!screenshotView && player) onSelect(player.id);
+        }}
+        {...listeners}
+        {...attributes}
+      >
+        <span className="node-shirt">
+          <span className="node-num">
+            {player?.number === 'TBC' ? 'TBC' : player?.number || '?'}
+          </span>
+          {isGkMismatch && (
+            <span className="gk-amber-dot" title="Non-GK in GK slot">
+              <AlertTriangle size={9} />
+            </span>
+          )}
+        </span>
+        <span className="node-label">
+          {formatPitchName(player?.name || coord.slot)}
+        </span>
+        <span className="node-pos">{coord.slot}</span>
+      </button>
+    </div>
+  );
+}
+
+function BenchPlayerRow({ player, isSelected, onSelect, onOpenDetails }) {
+  const dragId = `bench:${player.id}`;
+  const {
+    attributes,
+    listeners,
+    setNodeRef: setDragRef,
+    transform,
+    isDragging,
+  } = useDraggable({ id: dragId });
+
+  const { setNodeRef: setDropRef, isOver } = useDroppable({ id: dragId });
+
+  const style = {
+    transform: CSS.Translate.toString(transform),
+    opacity: isDragging ? 0.4 : 1,
+  };
+
+  return (
+    <div
+      ref={setDropRef}
+      className={`bench-row-wrap ${isOver ? 'drop-over' : ''} ${isSelected ? 'selected' : ''}`}
+    >
+      <button
+        ref={setDragRef}
+        type="button"
+        style={style}
+        className="bench-row-main"
+        onClick={() => onSelect(player.id)}
+        {...listeners}
+        {...attributes}
+      >
+        <span className="bp-num">
+          {player.number === 'TBC' ? 'TBC' : `#${player.number}`}
+        </span>
+        <span className="bp-name">{player.name}</span>
+        <span className="bp-pos">{player.pos}</span>
+      </button>
+      <button
+        type="button"
+        className="bench-details-btn"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenDetails(player.id);
+        }}
+        aria-label={`View details for ${player.name}`}
+      >
+        <ChevronRight size={16} />
+      </button>
+    </div>
+  );
+}
+
 export default function LineupsStats({ players, standings, clubMap, cloudSquads = {} }) {
   const [subMode, setSubMode] = useState('builder'); // 'stats' | 'builder'
   const [statTab, setStatTab] = useState('goals');
 
-  // Single-club XI Builder state
   const [selectedClubId, setSelectedClubId] = useState('neufc');
   const selectedClub = clubMap[selectedClubId] || standings[0];
+
   const squadData = useMemo(() => {
     const syncedPlayers = cloudSquads[selectedClubId];
     if (Array.isArray(syncedPlayers) && syncedPlayers.length > 0) {
       return {
         defaultFormation: '4-2-3-1',
-        source: 'supabase',
         players: syncedPlayers.map((p) => ({
           id: p.player_id,
           name: p.name,
@@ -35,28 +178,50 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
         })),
       };
     }
-    return {
-      ...getClubSquad(selectedClubId, selectedClub?.club_name || selectedClubId.toUpperCase()),
-      source: 'fallback',
-    };
+    return getClubSquad(selectedClubId, selectedClub?.club_name || selectedClubId.toUpperCase());
   }, [selectedClubId, selectedClub, cloudSquads]);
 
   const [formation, setFormation] = useState(squadData.defaultFormation || '4-2-3-1');
   const [pitchSlots, setPitchSlots] = useState(() =>
     assignInitialXI(squadData.players, FORMATIONS[squadData.defaultFormation || '4-2-3-1'])
   );
-  const [selectedSlotIdx, setSelectedSlotIdx] = useState(null);
-  const [selectedBenchId, setSelectedBenchId] = useState(null);
+
+  // Single source of truth for Select-First Dual-Action UX
+  const [selectedPlayerId, setSelectedPlayerId] = useState(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeDragId, setActiveDragId] = useState(null);
   const [screenshotView, setScreenshotView] = useState(false);
+
+  // Swipe-to-dismiss tracking for mobile drawer
+  const touchStartY = useRef(null);
+
+  // Sensors for @dnd-kit/core (mobile-safe!)
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 5 } }),
+    useSensor(KeyboardSensor)
+  );
 
   // Reset XI cleanly when club changes
   useEffect(() => {
     const defForm = squadData.defaultFormation || '4-2-3-1';
     setFormation(defForm);
     setPitchSlots(assignInitialXI(squadData.players, FORMATIONS[defForm]));
-    setSelectedSlotIdx(null);
-    setSelectedBenchId(null);
+    setSelectedPlayerId(null);
+    setDrawerOpen(false);
   }, [selectedClubId, squadData]);
+
+  // Esc clears selection & closes drawer
+  useEffect(() => {
+    function onKeyDown(e) {
+      if (e.key === 'Escape') {
+        setSelectedPlayerId(null);
+        setDrawerOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Toggle body class for Screenshot View so nav clutter hides cleanly
   useEffect(() => {
@@ -70,16 +235,34 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
     () => new Set(pitchSlots.filter(Boolean).map((p) => p.id)),
     [pitchSlots]
   );
+
   const benchPlayers = useMemo(
     () => squadData.players.filter((p) => !onPitchIds.has(p.id)),
     [squadData.players, onPitchIds]
   );
 
+  const playerById = useMemo(() => {
+    const map = {};
+    for (const p of squadData.players) map[p.id] = p;
+    return map;
+  }, [squadData.players]);
+
+  const selectedPlayer = selectedPlayerId ? playerById[selectedPlayerId] || null : null;
+  const selectedStats = useMemo(
+    () => findPlayerStats(selectedPlayer, selectedClubId, players),
+    [selectedPlayer, selectedClubId, players]
+  );
+
+  const selectedInGkSlot = Boolean(
+    selectedPlayer &&
+      pitchSlots[0]?.id === selectedPlayer.id &&
+      String(selectedPlayer.pos || '').toUpperCase() !== 'GK'
+  );
+
   function handleFormationChange(newFormation) {
     setFormation(newFormation);
-    setSelectedSlotIdx(null);
-    setSelectedBenchId(null);
-    // Preserve current 11 starters cleanly
+    setSelectedPlayerId(null);
+    setDrawerOpen(false);
     setPitchSlots((prev) => {
       const current = prev.filter(Boolean);
       if (current.length === 11) return current;
@@ -87,88 +270,102 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
     });
   }
 
-  function handleSlotTap(idx) {
-    // If a bench player is selected, place them directly into this slot
-    if (selectedBenchId) {
-      const benchPlayer = squadData.players.find((p) => p.id === selectedBenchId);
-      if (benchPlayer) {
-        setPitchSlots((prev) => {
-          const next = [...prev];
-          next[idx] = benchPlayer;
-          return next;
-        });
+  function swapPlayersById(idA, idB) {
+    if (!idA || !idB || idA === idB) return;
+    const pA = playerById[idA];
+    const pB = playerById[idB];
+    if (!pA || !pB) return;
+
+    setPitchSlots((prev) => {
+      const next = [...prev];
+      const idxA = next.findIndex((p) => p?.id === idA);
+      const idxB = next.findIndex((p) => p?.id === idB);
+
+      if (idxA !== -1 && idxB !== -1) {
+        next[idxA] = pB;
+        next[idxB] = pA;
+      } else if (idxA !== -1 && idxB === -1) {
+        next[idxA] = pB;
+      } else if (idxA === -1 && idxB !== -1) {
+        next[idxB] = pA;
       }
-      setSelectedBenchId(null);
-      setSelectedSlotIdx(null);
+      return next;
+    });
+  }
+
+  // Select-First Dual-Action tap/click handler
+  function handlePlayerClick(playerId) {
+    if (!selectedPlayerId) {
+      setSelectedPlayerId(playerId);
       return;
     }
-
-    // Tap-to-swap between two pitch slots
-    if (selectedSlotIdx === null) {
-      setSelectedSlotIdx(idx);
-    } else if (selectedSlotIdx === idx) {
-      setSelectedSlotIdx(null);
-    } else {
-      setPitchSlots((prev) => {
-        const next = [...prev];
-        const tmp = next[selectedSlotIdx];
-        next[selectedSlotIdx] = next[idx];
-        next[idx] = tmp;
-        return next;
-      });
-      setSelectedSlotIdx(null);
-    }
-  }
-
-  function handleBenchTap(playerId) {
-    if (selectedSlotIdx !== null) {
-      const benchPlayer = squadData.players.find((p) => p.id === playerId);
-      if (benchPlayer) {
-        setPitchSlots((prev) => {
-          const next = [...prev];
-          next[selectedSlotIdx] = benchPlayer;
-          return next;
-        });
-      }
-      setSelectedSlotIdx(null);
-      setSelectedBenchId(null);
+    if (selectedPlayerId === playerId) {
+      setSelectedPlayerId(null);
+      setDrawerOpen(false);
       return;
     }
-    setSelectedBenchId((prev) => (prev === playerId ? null : playerId));
+    swapPlayersById(selectedPlayerId, playerId);
+    setSelectedPlayerId(null);
+    setDrawerOpen(false);
   }
 
-  // Optional desktop drag-and-drop
-  function handleDragStart(e, payload) {
-    e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+  function handleOpenDetails(playerId) {
+    setSelectedPlayerId(playerId);
+    setDrawerOpen(true);
   }
-  function handleDropOnSlot(e, targetIdx) {
-    e.preventDefault();
-    try {
-      const data = JSON.parse(e.dataTransfer.getData('text/plain') || '{}');
-      if (data.source === 'pitch' && typeof data.index === 'number') {
-        setPitchSlots((prev) => {
-          const next = [...prev];
-          const tmp = next[data.index];
-          next[data.index] = next[targetIdx];
-          next[targetIdx] = tmp;
-          return next;
-        });
-      } else if (data.source === 'bench' && data.playerId) {
-        const bp = squadData.players.find((p) => p.id === data.playerId);
-        if (bp) {
-          setPitchSlots((prev) => {
-            const next = [...prev];
-            next[targetIdx] = bp;
-            return next;
-          });
-        }
+
+  function handleDragStart(event) {
+    setActiveDragId(String(event.active.id));
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(15);
+      } catch {
+        // ignore vibration permission errors
       }
-      setSelectedSlotIdx(null);
-      setSelectedBenchId(null);
-    } catch {
-      // ignore invalid drag payloads
     }
   }
+
+  function handleDragCancel() {
+    setActiveDragId(null);
+  }
+
+  function handleDragEnd(event) {
+    const { active, over } = event;
+    setActiveDragId(null);
+    if (!over || active.id === over.id) return;
+
+    const parseId = (raw) => {
+      const str = String(raw);
+      if (str.startsWith('pitch:')) {
+        const idx = Number(str.slice(6));
+        return pitchSlots[idx]?.id || null;
+      }
+      if (str.startsWith('bench:')) {
+        return str.slice(6);
+      }
+      return null;
+    };
+
+    const aId = parseId(active.id);
+    const bId = parseId(over.id);
+
+    if (aId && bId) {
+      swapPlayersById(aId, bId);
+      setSelectedPlayerId(null);
+      setDrawerOpen(false);
+    }
+  }
+
+  const activeDragPlayer = useMemo(() => {
+    if (!activeDragId) return null;
+    if (activeDragId.startsWith('pitch:')) {
+      return pitchSlots[Number(activeDragId.slice(6))] || null;
+    }
+    if (activeDragId.startsWith('bench:')) {
+      return playerById[activeDragId.slice(6)] || null;
+    }
+    return null;
+  }, [activeDragId, pitchSlots, playerById]);
 
   const leaderboard = useMemo(() => {
     const list = [...players];
@@ -268,191 +465,261 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
             })}
           </div>
           <p className="footnote-note">
-            Note: Unverified player jersey numbers are marked <strong>TBC</strong> — never invented.
+            Unverified jersey numbers are marked <strong>TBC</strong>.
           </p>
         </div>
       ) : (
-        <div className={`builder-wrapper ${screenshotView ? 'screenshot-card' : ''}`}>
-          {!screenshotView && (
-            <div className="builder-controls">
-              <div className="control-group">
-                <label htmlFor="club-xi-select">Club (single-club tray)</label>
-                <select
-                  id="club-xi-select"
-                  value={selectedClubId}
-                  onChange={(e) => setSelectedClubId(e.target.value)}
-                >
-                  {standings.map((c) => (
-                    <option key={c.club_id} value={c.club_id}>
-                      {c.club_name} ({c.short_code})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="control-group">
-                <label htmlFor="formation-select">Formation (11 players)</label>
-                <select
-                  id="formation-select"
-                  value={formation}
-                  onChange={(e) => handleFormationChange(e.target.value)}
-                >
-                  {Object.keys(FORMATIONS).map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="builder-actions">
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  onClick={() => {
-                    setPitchSlots(assignInitialXI(squadData.players, FORMATIONS[formation]));
-                    setSelectedSlotIdx(null);
-                    setSelectedBenchId(null);
-                  }}
-                  title="Reset XI"
-                >
-                  <RotateCcw size={15} /> Reset
-                </button>
-                <button
-                  type="button"
-                  className="accent-btn"
-                  onClick={() => {
-                    setSelectedSlotIdx(null);
-                    setSelectedBenchId(null);
-                    setScreenshotView(true);
-                  }}
-                >
-                  <Camera size={15} /> Screenshot View
-                </button>
-              </div>
-            </div>
-          )}
-
-          {screenshotView && (
-            <div className="screenshot-top-bar">
-              <div className="ss-club-title">
-                <ClubLogo
-                  clubId={selectedClub?.club_id}
-                  shortCode={selectedClub?.short_code}
-                  primaryColor={selectedClub?.primary_color}
-                  size={30}
-                />
-                <span>
-                  {selectedClub?.club_name} — {formation}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="exit-ss-btn"
-                onClick={() => setScreenshotView(false)}
-              >
-                <X size={16} /> Exit
-              </button>
-            </div>
-          )}
-
-          {!screenshotView && (
-            <div className="swap-hint">
-              <ArrowLeftRight size={13} />
-              <span>
-                Tap any two players on the pitch to swap, or tap a bench player and a pitch slot. (Drag &amp; drop also works on desktop.)
-              </span>
-            </div>
-          )}
-
-          {/* Football Pitch */}
-          <div
-            className="pitch-board"
-            style={{ '--team-color': selectedClub?.primary_color || '#e11d48' }}
-          >
-            {/* Pitch markings */}
-            <div className="pitch-half-line" />
-            <div className="pitch-center-circle" />
-            <div className="pitch-box top" />
-            <div className="pitch-box bottom" />
-
-            {activeCoords.map((coord, idx) => {
-              const player = pitchSlots[idx];
-              const isSelected = selectedSlotIdx === idx;
-              return (
-                <button
-                  key={`${formation}-${coord.slot}-${idx}`}
-                  type="button"
-                  draggable={!screenshotView && Boolean(player)}
-                  onDragStart={(e) =>
-                    handleDragStart(e, { source: 'pitch', index: idx })
-                  }
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => handleDropOnSlot(e, idx)}
-                  onClick={() => !screenshotView && handleSlotTap(idx)}
-                  className={`pitch-node ${isSelected ? 'selected' : ''}`}
-                  style={{ left: `${coord.x}%`, top: `${coord.y}%` }}
-                >
-                  <span className="node-shirt">
-                    <span className="node-num">
-                      {player?.number === 'TBC' ? 'TBC' : player?.number || '?'}
-                    </span>
-                  </span>
-                  <span className="node-label">
-                    {formatShortName(player?.name || coord.slot)}
-                  </span>
-                  <span className="node-pos">{coord.slot}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {screenshotView && (
-            <div className="screenshot-credit">
-              {selectedClub?.short_code} Predicted XI • {formation} • Indian Football AI Hub
-            </div>
-          )}
-
-          {/* Single-Club Squad Bench Tray */}
-          {!screenshotView && (
-            <div className="bench-tray">
-              <div className="bench-head">
-                <span>{selectedClub?.short_code} Squad Bench</span>
-                <span className="bench-count">
-                  {benchPlayers.length} available
-                  {squadData.source === 'supabase'
-                    ? ' • Synced from Supabase'
-                    : squadData.isPlaceholder
-                    ? ' • Placeholder TBC squad'
-                    : ''}
-                </span>
-              </div>
-              {benchPlayers.length === 0 ? (
-                <p className="subtext">All available club players are on the pitch.</p>
-              ) : (
-                <div className="bench-list">
-                  {benchPlayers.map((bp) => (
-                    <button
-                      key={bp.id}
-                      type="button"
-                      draggable
-                      onDragStart={(e) =>
-                        handleDragStart(e, { source: 'bench', playerId: bp.id })
-                      }
-                      onClick={() => handleBenchTap(bp.id)}
-                      className={`bench-pill ${selectedBenchId === bp.id ? 'selected' : ''}`}
-                    >
-                      <span className="bp-num">
-                        {bp.number === 'TBC' ? 'TBC' : `#${bp.number}`}
-                      </span>
-                      <span className="bp-name">{bp.name}</span>
-                      <span className="bp-pos">{bp.pos}</span>
-                    </button>
-                  ))}
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleDragStart}
+          onDragCancel={handleDragCancel}
+          onDragEnd={handleDragEnd}
+        >
+          <div className={`builder-wrapper ${screenshotView ? 'screenshot-card' : ''}`}>
+            {!screenshotView && (
+              <div className="builder-controls">
+                <div className="control-group">
+                  <label htmlFor="club-xi-select">Club</label>
+                  <select
+                    id="club-xi-select"
+                    value={selectedClubId}
+                    onChange={(e) => setSelectedClubId(e.target.value)}
+                  >
+                    {standings.map((c) => (
+                      <option key={c.club_id} value={c.club_id}>
+                        {c.club_name} ({c.short_code})
+                      </option>
+                    ))}
+                  </select>
                 </div>
+
+                <div className="control-group">
+                  <label htmlFor="formation-select">Formation</label>
+                  <select
+                    id="formation-select"
+                    value={formation}
+                    onChange={(e) => handleFormationChange(e.target.value)}
+                  >
+                    {Object.keys(FORMATIONS).map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="builder-actions">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setPitchSlots(assignInitialXI(squadData.players, FORMATIONS[formation]));
+                      setSelectedPlayerId(null);
+                      setDrawerOpen(false);
+                    }}
+                    title="Reset XI"
+                  >
+                    <RotateCcw size={15} /> Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="accent-btn"
+                    onClick={() => {
+                      setSelectedPlayerId(null);
+                      setDrawerOpen(false);
+                      setScreenshotView(true);
+                    }}
+                  >
+                    <Camera size={15} /> Screenshot View
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {screenshotView && (
+              <div className="screenshot-top-bar">
+                <div className="ss-club-title">
+                  <ClubLogo
+                    clubId={selectedClub?.club_id}
+                    shortCode={selectedClub?.short_code}
+                    primaryColor={selectedClub?.primary_color}
+                    size={30}
+                  />
+                  <span>
+                    {selectedClub?.club_name} — {formation}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="exit-ss-btn"
+                  onClick={() => setScreenshotView(false)}
+                >
+                  <X size={16} /> Exit
+                </button>
+              </div>
+            )}
+
+            <div className={`builder-layout ${screenshotView ? 'single-col' : ''}`}>
+              {/* Left Column: Pitch + Substitutes */}
+              <div className="builder-main-col">
+                <div
+                  className="pitch-board"
+                  style={{ '--team-color': selectedClub?.primary_color || '#e11d48' }}
+                  onClick={() => {
+                    setSelectedPlayerId(null);
+                    setDrawerOpen(false);
+                  }}
+                >
+                  <div className="pitch-half-line" />
+                  <div className="pitch-center-circle" />
+                  <div className="pitch-box top" />
+                  <div className="pitch-box bottom" />
+
+                  {activeCoords.map((coord, idx) => {
+                    const player = pitchSlots[idx];
+                    const isSelected = Boolean(player && selectedPlayerId === player.id);
+                    const isGkMismatch = Boolean(
+                      idx === 0 && player && String(player.pos || '').toUpperCase() !== 'GK'
+                    );
+                    return (
+                      <PitchSlotNode
+                        key={`${formation}-${coord.slot}-${idx}`}
+                        idx={idx}
+                        coord={coord}
+                        player={player}
+                        isSelected={isSelected}
+                        isGkMismatch={isGkMismatch}
+                        screenshotView={screenshotView}
+                        onSelect={handlePlayerClick}
+                      />
+                    );
+                  })}
+                </div>
+
+                {screenshotView && (
+                  <div className="screenshot-credit">
+                    {selectedClub?.short_code} Predicted XI • {formation} • Indian Football AI Hub
+                  </div>
+                )}
+
+                {!screenshotView && (
+                  <div className="bench-tray">
+                    <div className="bench-head">
+                      <span>{selectedClub?.short_code} Substitutes</span>
+                      <span className="bench-count">{benchPlayers.length} available</span>
+                    </div>
+                    {benchPlayers.length === 0 ? (
+                      <p className="subtext">All available club players are on the pitch.</p>
+                    ) : (
+                      <div className="bench-rows">
+                        {benchPlayers.map((bp) => (
+                          <BenchPlayerRow
+                            key={bp.id}
+                            player={bp}
+                            isSelected={selectedPlayerId === bp.id}
+                            onSelect={handlePlayerClick}
+                            onOpenDetails={handleOpenDetails}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column (Desktop >= lg): Sticky Player Details / Team Summary */}
+              {!screenshotView && (
+                <aside className="builder-side-panel">
+                  {selectedPlayer ? (
+                    <PlayerDetailsCard
+                      player={selectedPlayer}
+                      club={selectedClub}
+                      stats={selectedStats}
+                      isOutOfPosition={selectedInGkSlot}
+                      onClose={() => setSelectedPlayerId(null)}
+                    />
+                  ) : (
+                    <TeamSummaryCard
+                      club={selectedClub}
+                      formation={formation}
+                      squadCount={squadData.players.length}
+                      benchCount={benchPlayers.length}
+                    />
+                  )}
+                </aside>
               )}
             </div>
-          )}
+          </div>
+
+          {/* Drag Overlay */}
+          <DragOverlay dropAnimation={null}>
+            {activeDragPlayer ? (
+              <div
+                className="drag-overlay-token"
+                style={{ '--team-color': selectedClub?.primary_color || '#e11d48' }}
+              >
+                <span className="node-shirt">
+                  <span className="node-num">
+                    {activeDragPlayer.number === 'TBC' ? 'TBC' : activeDragPlayer.number}
+                  </span>
+                </span>
+                <span className="node-label">{formatPitchName(activeDragPlayer.name)}</span>
+              </div>
+            ) : null}
+          </DragOverlay>
+        </DndContext>
+      )}
+
+      {/* Mobile (< lg): 64px Sticky Bottom Peek Bar */}
+      {!screenshotView && subMode === 'builder' && selectedPlayer && !drawerOpen && (
+        <div className="mobile-peek-bar">
+          <div className="peek-info">
+            <span className="peek-name">{selectedPlayer.name}</span>
+            <span className="peek-meta">
+              {selectedPlayer.number === 'TBC' ? 'TBC' : `#${selectedPlayer.number}`} •{' '}
+              {selectedPlayer.pos} • Tap another player to swap
+            </span>
+          </div>
+          <button
+            type="button"
+            className="peek-details-btn"
+            onClick={() => setDrawerOpen(true)}
+          >
+            Details
+          </button>
+        </div>
+      )}
+
+      {/* Mobile (< lg): Swipe-to-Dismiss Bottom Sheet Drawer */}
+      {!screenshotView && subMode === 'builder' && selectedPlayer && drawerOpen && (
+        <div
+          className="drawer-backdrop"
+          onClick={() => setDrawerOpen(false)}
+        >
+          <div
+            className="bottom-sheet-drawer"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              touchStartY.current = e.touches[0].clientY;
+            }}
+            onTouchEnd={(e) => {
+              if (touchStartY.current !== null) {
+                const delta = e.changedTouches[0].clientY - touchStartY.current;
+                if (delta > 60) setDrawerOpen(false);
+              }
+              touchStartY.current = null;
+            }}
+          >
+            <div className="drawer-handle" />
+            <PlayerDetailsCard
+              player={selectedPlayer}
+              club={selectedClub}
+              stats={selectedStats}
+              isOutOfPosition={selectedInGkSlot}
+              onClose={() => setDrawerOpen(false)}
+            />
+          </div>
         </div>
       )}
     </div>
@@ -475,11 +742,4 @@ function assignInitialXI(players, coords) {
     return null;
   };
   return coords.map((c) => pick(c.role));
-}
-
-function formatShortName(fullName = '') {
-  const parts = fullName.trim().split(' ');
-  if (parts.length <= 1) return fullName.slice(0, 12);
-  if (parts[parts.length - 1] === '(TBC)') return parts[0].slice(0, 11);
-  return parts[parts.length - 1].slice(0, 12);
 }
