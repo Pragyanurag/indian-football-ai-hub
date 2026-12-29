@@ -133,7 +133,7 @@ export function TeamSummaryCard({ club, formation, squadCount, benchCount }) {
       </div>
 
       <p className="pd-missing-note">
-        Click any player to view 2026–27 details, or click/drag two players to swap positions.
+        Click any player to view 2026–27 details, or drag and drop to swap positions.
       </p>
     </div>
   );

@@ -293,20 +293,14 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
     });
   }
 
-  // Select-First Dual-Action tap/click handler
+  // Select-only tap/click handler (swapping is drag-and-drop only)
   function handlePlayerClick(playerId) {
-    if (!selectedPlayerId) {
-      setSelectedPlayerId(playerId);
-      return;
-    }
     if (selectedPlayerId === playerId) {
       setSelectedPlayerId(null);
       setDrawerOpen(false);
       return;
     }
-    swapPlayersById(selectedPlayerId, playerId);
-    setSelectedPlayerId(null);
-    setDrawerOpen(false);
+    setSelectedPlayerId(playerId);
   }
 
   function handleOpenDetails(playerId) {
@@ -680,7 +674,7 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
             </span>
             <span className="peek-meta">
               {selectedPlayer.number === 'TBC' ? 'TBC' : `#${selectedPlayer.number}`} •{' '}
-              {selectedPlayer.pos} • Tap another player to swap
+              {selectedPlayer.pos}
             </span>
           </div>
           <button

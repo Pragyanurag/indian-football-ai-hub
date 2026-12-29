@@ -44,8 +44,8 @@ export function getNormalizedLastName(name = '') {
 }
 
 export function getSofaScoreUrl(playerName = '', clubName = '') {
-  return `https://www.sofascore.com/search?q=${encodeURIComponent(
-    `${String(playerName || '').trim()} ${String(clubName || '').trim()}`.trim()
+  return `https://www.google.com/search?q=${encodeURIComponent(
+    `site:sofascore.com/football/player ${String(playerName || '').trim()} ${String(clubName || '').trim()}`.trim()
   )}`;
 }
 
