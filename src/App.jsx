@@ -16,6 +16,7 @@ import PointsTable from './components/PointsTable';
 import Fixtures from './components/Fixtures';
 import LineupsStats from './components/LineupsStats';
 import Predictions from './components/Predictions';
+import FeedbackModal from './components/FeedbackModal';
 
 const TABS = [
   { id: 'chat', label: 'AI Chat', icon: MessageSquareText },
@@ -34,6 +35,7 @@ export default function App() {
   const [cloudSquads, setCloudSquads] = useState({});
   const [newsItems, setNewsItems] = useState([]);
   const [updatedAt, setUpdatedAt] = useState(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   const selectedLeague = LEAGUES.find((l) => l.id === leagueId) || LEAGUES[0];
 
@@ -222,6 +224,20 @@ export default function App() {
           </>
         )}
       </main>
+
+      {/* Subtle Site Footer */}
+      <footer className="site-footer">
+        <span>Indian Football AI Hub • ISL 2026–27</span>
+        <button
+          type="button"
+          className="footer-feedback-link"
+          onClick={() => setFeedbackOpen(true)}
+        >
+          Feedback / Report a wrong player
+        </button>
+      </footer>
+
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
 
       {/* Mobile Bottom Navigation */}
       <nav className="mobile-bottom-nav" aria-label="Mobile navigation">

@@ -20,7 +20,10 @@ import {
   RotateCcw,
   ChevronRight,
   AlertTriangle,
+  Share2,
+  MessageCircle,
 } from 'lucide-react';
+import { toBlob } from 'html-to-image';
 import ClubLogo from './ClubLogo';
 import { FORMATIONS } from '../data/leagues';
 import { getClubSquad } from '../data/seedData';
@@ -191,7 +194,10 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeDragId, setActiveDragId] = useState(null);
   const [screenshotView, setScreenshotView] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [shareNote, setShareNote] = useState('');
 
+  const pitchExportRef = useRef(null);
   // Swipe-to-dismiss tracking for mobile drawer
   const touchStartY = useRef(null);
 
@@ -347,6 +353,80 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
       swapPlayersById(aId, bId);
       setSelectedPlayerId(null);
       setDrawerOpen(false);
+    }
+  }
+
+  function buildWhatsAppText() {
+    const clubName = selectedClub?.club_name || selectedClubId.toUpperCase();
+    const groups = { GK: [], DF: [], MF: [], FW: [] };
+    activeCoords.forEach((coord, idx) => {
+      const p = pitchSlots[idx];
+      if (!p) return;
+      const role = ['GK', 'DF', 'MF', 'FW'].includes(coord.role) ? coord.role : 'MF';
+      groups[role].push(p.name);
+    });
+
+    const lines = [
+      `My ${clubName} (${formation}) XI:`,
+      groups.GK.length ? `GK: ${groups.GK.join(', ')}` : '',
+      groups.DF.length ? `DEF: ${groups.DF.join(', ')}` : '',
+      groups.MF.length ? `MID: ${groups.MF.join(', ')}` : '',
+      groups.FW.length ? `FWD: ${groups.FW.join(', ')}` : '',
+      '',
+      'Build yours at https://indian-football-ai-hub.vercel.app',
+    ].filter((l) => l !== '');
+
+    return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
+  }
+
+  async function handleShareXI() {
+    if (!pitchExportRef.current || sharing) return;
+    setSharing(true);
+    setShareNote('');
+
+    const clubName = selectedClub?.club_name || selectedClubId.toUpperCase();
+    const clubShort = (selectedClub?.short_code || selectedClubId).toUpperCase();
+    const filename = `${clubShort}-${formation}-XI.png`;
+    const caption = `My ${clubName} (${formation}) XI — build yours at https://indian-football-ai-hub.vercel.app`;
+
+    try {
+      const blob = await toBlob(pitchExportRef.current, {
+        pixelRatio: 2,
+        cacheBust: true,
+        backgroundColor: '#0F2D6B',
+      });
+      if (!blob) throw new Error('Could not generate image');
+
+      const file = new File([blob], filename, { type: 'image/png' });
+
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] })
+      ) {
+        await navigator.share({
+          files: [file],
+          title: `${clubName} ${formation} XI`,
+          text: caption,
+        });
+        setShareNote('Shared!');
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        setShareNote(`Saved ${filename} — tap WhatsApp Text to share with your group!`);
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setShareNote('Could not export image. Try Screenshot View instead.');
+      }
+    } finally {
+      setSharing(false);
     }
   }
 
@@ -506,6 +586,22 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
                 <div className="builder-actions">
                   <button
                     type="button"
+                    className="share-xi-btn"
+                    onClick={handleShareXI}
+                    disabled={sharing}
+                  >
+                    <Share2 size={14} /> {sharing ? 'Exporting…' : 'Share XI'}
+                  </button>
+                  <a
+                    href={buildWhatsAppText()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="wa-text-btn"
+                  >
+                    <MessageCircle size={14} /> WhatsApp Text
+                  </a>
+                  <button
+                    type="button"
                     className="ghost-btn"
                     onClick={() => {
                       setPitchSlots(assignInitialXI(squadData.players, FORMATIONS[formation]));
@@ -514,7 +610,7 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
                     }}
                     title="Reset XI"
                   >
-                    <RotateCcw size={15} /> Reset
+                    <RotateCcw size={14} /> Reset
                   </button>
                   <button
                     type="button"
@@ -525,9 +621,15 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
                       setScreenshotView(true);
                     }}
                   >
-                    <Camera size={15} /> Screenshot View
+                    <Camera size={14} /> Screenshot View
                   </button>
                 </div>
+              </div>
+            )}
+
+            {shareNote && !screenshotView && (
+              <div className="share-toast">
+                <span>{shareNote}</span>
               </div>
             )}
 
@@ -557,45 +659,51 @@ export default function LineupsStats({ players, standings, clubMap, cloudSquads 
             <div className={`builder-layout ${screenshotView ? 'single-col' : ''}`}>
               {/* Left Column: Pitch + Substitutes */}
               <div className="builder-main-col">
-                <div
-                  className="pitch-board"
-                  style={{ '--team-color': selectedClub?.primary_color || '#e11d48' }}
-                  onClick={() => {
-                    setSelectedPlayerId(null);
-                    setDrawerOpen(false);
-                  }}
-                >
-                  <div className="pitch-half-line" />
-                  <div className="pitch-center-circle" />
-                  <div className="pitch-box top" />
-                  <div className="pitch-box bottom" />
+                <div ref={pitchExportRef} className="pitch-export-frame">
+                  <div
+                    className="pitch-board"
+                    style={{ '--team-color': selectedClub?.primary_color || '#0F2D6B' }}
+                    onClick={() => {
+                      setSelectedPlayerId(null);
+                      setDrawerOpen(false);
+                    }}
+                  >
+                    <div className="pitch-half-line" />
+                    <div className="pitch-center-circle" />
+                    <div className="pitch-box top" />
+                    <div className="pitch-box bottom" />
 
-                  {activeCoords.map((coord, idx) => {
-                    const player = pitchSlots[idx];
-                    const isSelected = Boolean(player && selectedPlayerId === player.id);
-                    const isGkMismatch = Boolean(
-                      idx === 0 && player && String(player.pos || '').toUpperCase() !== 'GK'
-                    );
-                    return (
-                      <PitchSlotNode
-                        key={`${formation}-${coord.slot}-${idx}`}
-                        idx={idx}
-                        coord={coord}
-                        player={player}
-                        isSelected={isSelected}
-                        isGkMismatch={isGkMismatch}
-                        screenshotView={screenshotView}
-                        onSelect={handlePlayerClick}
-                      />
-                    );
-                  })}
-                </div>
-
-                {screenshotView && (
-                  <div className="screenshot-credit">
-                    {selectedClub?.short_code} Predicted XI • {formation} • Indian Football AI Hub
+                    {activeCoords.map((coord, idx) => {
+                      const player = pitchSlots[idx];
+                      const isSelected = Boolean(player && selectedPlayerId === player.id);
+                      const isGkMismatch = Boolean(
+                        idx === 0 && player && String(player.pos || '').toUpperCase() !== 'GK'
+                      );
+                      return (
+                        <PitchSlotNode
+                          key={`${formation}-${coord.slot}-${idx}`}
+                          idx={idx}
+                          coord={coord}
+                          player={player}
+                          isSelected={isSelected}
+                          isGkMismatch={isGkMismatch}
+                          screenshotView={screenshotView}
+                          onSelect={handlePlayerClick}
+                        />
+                      );
+                    })}
                   </div>
-                )}
+
+                  {/* Branded Export Footer inside capture container */}
+                  <div className="pitch-export-footer">
+                    <span className="pef-club">
+                      {selectedClub?.club_name} • {formation}
+                    </span>
+                    <span className="pef-mark">
+                      Built on indian-football-ai-hub.vercel.app
+                    </span>
+                  </div>
+                </div>
 
                 {!screenshotView && (
                   <div className="bench-tray">

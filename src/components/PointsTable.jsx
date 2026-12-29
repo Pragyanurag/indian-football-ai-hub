@@ -110,6 +110,11 @@ export default function PointsTable({ standings, updatedAt, newsItems = [] }) {
         </table>
       </div>
 
+      {/* Subtle promotion note */}
+      <p className="table-footnote">
+        Note: Diamond Harbour FC earned promotion from the 2025–26 IFL but are not competing in ISL 2026–27.
+      </p>
+
       {/* Latest ISL News Horizontal Carousel */}
       {Array.isArray(newsItems) && newsItems.length > 0 && (
         <section className="news-section" aria-label="Latest ISL News">
