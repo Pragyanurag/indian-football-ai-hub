@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <path
+    d="M32 4L54 12V29C54 43.8 44.6 54.2 32 59.5C19.4 54.2 10 43.8 10 29V12L32 4Z"
+    fill="#0B1120"
+    stroke="#10B981"
+    stroke-width="3.5"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M32 9.2L49 15.4V28.8C49 40.8 41.6 49.5 32 54C22.4 49.5 15 40.8 15 28.8V15.4L32 9.2Z"
+    stroke="#F59E0B"
+    stroke-opacity="0.72"
+    stroke-width="1.3"
+    stroke-linejoin="round"
+  />
+  <circle cx="32" cy="30" r="11.5" fill="#0B1120" stroke="#10B981" stroke-width="2" />
+  <g stroke="#F59E0B" stroke-opacity="0.65" stroke-width="1.2" stroke-linecap="round">
+    <line x1="32" y1="24.5" x2="32" y2="18.8" />
+    <line x1="37.2" y1="28.3" x2="42.8" y2="26.5" />
+    <line x1="35.2" y1="34.4" x2="38.8" y2="39.3" />
+    <line x1="28.8" y1="34.4" x2="25.2" y2="39.3" />
+    <line x1="26.8" y1="28.3" x2="21.2" y2="26.5" />
+  </g>
+  <polygon
+    points="32,24.5 37.2,28.3 35.2,34.4 28.8,34.4 26.8,28.3"
+    fill="#10B981"
+  />
+</svg>

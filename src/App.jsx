@@ -129,9 +129,18 @@ export default function App() {
       {/* Top Broadcast Header */}
       <header className="top-header">
         <div className="header-inner">
-          <div className="brand-block">
-            <span className="brand-wordmark">Indian Football AI Hub</span>
-            <span className="brand-sub">Live Stats • Exact Math • Zero Login</span>
+          <div className="brand-wrap">
+            <img
+              src="/logo.svg"
+              alt="Indian Football AI Hub"
+              className="brand-logo"
+              width={36}
+              height={36}
+            />
+            <div className="brand-block">
+              <span className="brand-wordmark">Indian Football AI Hub</span>
+              <span className="brand-sub">ISL 2026–27 • Lineups • Live Stats</span>
+            </div>
           </div>
 
           <div className="league-selector-wrap">
